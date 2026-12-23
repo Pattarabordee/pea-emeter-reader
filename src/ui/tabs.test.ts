@@ -57,3 +57,22 @@ it('of the tabs pressed while waiting the last one is read, and arrows with noth
   await new Promise((r) => setTimeout(r, 250));
   expect(root.textContent).toContain('โหลด (Load profile): หน้า 1/2');
 });
+
+it('says on every page, and in the file, that the meter gave no scale', async () => {
+  connect(11);
+  const plain = shared.client!.get.bind(shared.client);
+  shared.client = { get: async (c: number, o: string, attr: number, a?: never) => {
+    if (o === '1.0.1.27.0.255') throw new Error('data-access-result 3');
+    if (attr === 3) return { t: 'array', v: [{ t: 'structure', v: [{ t: 'u16', v: 3 }, { t: 'octet', v: Uint8Array.from([1, 0, 1, 27, 0, 255]) }, { t: 'u8', v: 2 }, { t: 'u16', v: 0 }] }] };
+    return plain(c, o, attr, a);
+  } } as never;
+  press('โหลด (Load profile)');
+  await vi.waitFor(() => expect(root.textContent).toContain('หน้า 1/2'));
+  expect(root.textContent).toContain('อ่านตัวคูณจากมิเตอร์ไม่ได้');
+  await vi.waitFor(() => expect(shared.busy).toBe(false));
+  press('›');
+  await vi.waitFor(() => expect(root.textContent).toContain('หน้า 2/2'));
+  expect(root.textContent).toContain('อ่านตัวคูณจากมิเตอร์ไม่ได้');
+  press('ส่งออก CSV');
+  expect(download.mock.calls[0][1]).toContain('# noScale: ["demandImport"]');
+});

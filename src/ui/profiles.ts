@@ -62,6 +62,7 @@ export function mountProfiles(root: HTMLElement): void {
   const tabs = h('div'); tabs.className = 'profile-tabs';
   const nav = h('div');
   const status = h('p'); status.className = 'status';
+  const warn = h('p'); // about the rows on screen, so it stays while they do
   const out = h('div');
   const canvas = h('canvas'); canvas.hidden = true;
   const csv = h('button', 'ส่งออก CSV'), json = h('button', 'ส่งออก JSON');
@@ -75,22 +76,23 @@ export function mountProfiles(root: HTMLElement): void {
   const modeCanvas = h('canvas'); modeCanvas.hidden = true;
   const modeExp = h('button', 'ส่งออกไฟล์'); modeExp.hidden = true;
   const got = h('button', 'ได้ไฟล์แล้ว ล้างคิว'); got.hidden = true;
-  root.append(h('h2', 'อ่านแบบเร็ว'), modes, modeOut, modeCanvas, modeExp, got, h('h2', 'ข้อมูลในมิเตอร์'), tabs, status, nav, out, canvas, exp);
+  root.append(h('h2', 'อ่านแบบเร็ว'), modes, modeOut, modeCanvas, modeExp, got, h('h2', 'ข้อมูลในมิเตอร์'), tabs, status, nav, warn, out, canvas, exp);
 
   let tab: (typeof TABS)[number] | undefined;
-  let cols: ColumnSpec[] = [];
+  type Layout = { ok: boolean; columns: ColumnSpec[]; noScale: string[] };
+  let layout: Layout = { ok: true, columns: [], noScale: [] };
   let total = 0, page = 0;
   let rows: Reading[][] = [];
   let readFrom: Source | undefined, readBy: unknown; // the meter and the connection `rows` came from
 
-  const load = async (t = tab, tot = total, cs = cols, pg = page) => {
+  const load = async (t = tab, tot = total, lay = layout, pg = page) => {
     const c = shared.client;
     if (!c || !t) return;
     const src = source();
     const { from, count } = pageRange(tot, PAGE_SIZE, pg);
     const p = Math.floor((from - 1) / PAGE_SIZE);
     const raw = count > 0 ? await withTimeout(readRowsByEntry(c, t.obis, from, count), 'read rows', READ_TIMEOUT_MS) : [];
-    const got = raw.map((r) => decodeRow(r.t === 'structure' ? r.v : [], cs));
+    const got = raw.map((r) => decodeRow(r.t === 'structure' ? r.v : [], lay.columns));
     out.replaceChildren(...got.map((r, i) => {
       const d = h('div');
       const b = h('div');
@@ -99,7 +101,8 @@ export function mountProfiles(root: HTMLElement): void {
       return d;
     }));
     // commit state only after the reads and decode succeeded
-    rows = got; readFrom = src; readBy = c; csv.disabled = json.disabled = got.length === 0; tab = t; total = tot; cols = cs; page = p;
+    rows = got; readFrom = src; readBy = c; csv.disabled = json.disabled = got.length === 0; tab = t; total = tot; layout = lay; page = p;
+    warn.textContent = [...(lay.ok ? [] : [LAYOUT_WARN]), ...(lay.noScale.length ? [noScaleText(lay.noScale)] : [])].join(' — ');
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     pos.textContent = ` ${src.name} · ${tab.label}: หน้า ${page + 1}/${pages} (${total} รายการ) `;
     first.disabled = prev.disabled = page <= 0;
@@ -207,7 +210,7 @@ export function mountProfiles(root: HTMLElement): void {
   );
   modeExp.onclick = () => { if (exportFn) void exportFn().catch((e) => { status.textContent = `ส่งออกไม่สำเร็จ (${(e as Error).message})`; }); };
 
-  const clear = () => { rows = []; tab = undefined; pos.textContent = ''; canvas.hidden = true; out.replaceChildren(); first.disabled = prev.disabled = next.disabled = last.disabled = csv.disabled = json.disabled = true; };
+  const clear = () => { rows = []; tab = undefined; pos.textContent = warn.textContent = ''; canvas.hidden = true; out.replaceChildren(); first.disabled = prev.disabled = next.disabled = last.disabled = csv.disabled = json.disabled = true; };
   clear();
   const open = (t: (typeof TABS)[number]) => {
     if (shared.client) clear(); // what is on screen is another profile, maybe of another meter
@@ -218,14 +221,12 @@ export function mountProfiles(root: HTMLElement): void {
     status.textContent = 'กำลังอ่าน…';
     const tot = await withTimeout(getEntriesInUse(c, t.obis), 'entries', READ_TIMEOUT_MS);
     const v = await withTimeout(scaledColumns(c, t.obis, t.tpl(m.type)), 'capture objects', READ_TIMEOUT_MS);
-    await load(t, tot, v.columns, 0);
-    if (!v.ok) status.textContent += ` — ${LAYOUT_WARN}`;
-    if (v.noScale.length) status.textContent += ` — ${noScaleText(v.noScale)}`;
+    await load(t, tot, v, 0);
   };
   const go = (p: number) => guarded('tab', async () => {
     if (!tab) return;
     if (JSON.stringify(readFrom) !== JSON.stringify(source()) || (!readFrom?.mac && readBy !== shared.client)) { await readTab(tab); return; } // another meter: its own first page
-    await load(tab, total, cols, p);
+    await load(tab, total, layout, p);
   });
 
   tabs.append(...TABS.map((t) => Object.assign(h('button', t.label), { onclick: () => void open(t) })));
@@ -234,7 +235,7 @@ export function mountProfiles(root: HTMLElement): void {
   next.onclick = () => void go(page + 1);
   last.onclick = () => void go(Math.ceil(total / PAGE_SIZE) - 1);
 
-  const meta = () => ({ meter: readFrom?.name ?? '', mac: readFrom?.mac ?? '', profile: tab?.label ?? '', obis: tab?.obis ?? '', page: page + 1, exportedAt: new Date().toISOString() });
+  const meta = () => ({ meter: readFrom?.name ?? '', mac: readFrom?.mac ?? '', profile: tab?.label ?? '', obis: tab?.obis ?? '', page: page + 1, layoutWarning: !layout.ok, noScale: layout.noScale, exportedAt: new Date().toISOString() });
   const fname = (ext: string) => `${tab?.id ?? 'profile'}-${readFrom?.name || 'offlist'}-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
   csv.onclick = () => { if (tab && rows.length) download(fname('csv'), toCsv(rows, meta()), 'text/csv;charset=utf-8'); };
   json.onclick = () => { if (tab && rows.length) download(fname('json'), toJson({ meta: meta(), rows }), 'application/json'); };

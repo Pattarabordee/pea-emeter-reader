@@ -90,7 +90,7 @@ export function mountHistory(root: HTMLElement): void {
       const pea = /^\d{10}$/.test(r.name) ? r.name : prompt('เลข PEA ของมิเตอร์ (10 หลัก)', r.name)?.trim();
       if (!pea) return;
       const text = sapText(pea, p);
-      if (!text) { alert('ข้อมูลนี้ไม่มีคอลัมน์ demand kW (1.0.1.27) จึงทำไฟล์ SAP ไม่ได้'); return; }
+      if (!text) { alert('ทำไฟล์ SAP ไม่ได้: ข้อมูลนี้ไม่มีคอลัมน์ demand (1.0.1.27) หรือมิเตอร์ไม่ได้บอกตัวคูณ/หน่วยของคอลัมน์นี้'); return; }
       download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}${state}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];

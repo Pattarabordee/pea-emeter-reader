@@ -39,15 +39,21 @@ export function drawProfileChart(canvas: HTMLCanvasElement, p: ProfileData, pick
   });
 }
 
+/** Pure: the unit the readings themselves carry; a value without one is raw. '' = nothing to plot. */
+export function axisUnit(rows: Reading[][], prefix: string): string {
+  return [...new Set(rows.flatMap((r) => r.filter((x) => x.key.startsWith(prefix)).map((x) => x.unit || 'ค่าดิบ')))].join(' / ');
+}
+
 let chart: Chart | undefined;
 
 /** Glue (Chart.js): voltage (left axis) + demand (right axis) for the loaded Load Profile rows. */
 export function drawLoadChart(canvas: HTMLCanvasElement, rows: Reading[][]): void {
   chart?.destroy();
   const { labels, series } = chartSeries(rows, (k) => k.startsWith('voltage') || k.startsWith('demand'));
+  const demand = axisUnit(rows, 'demand');
   chart = new Chart(canvas, {
     type: 'line',
     data: { labels, datasets: series.map((s) => ({ label: s.key, data: s.data, spanGaps: false, yAxisID: s.key.startsWith('voltage') ? 'y' : 'y1' })) },
-    options: { animation: false, scales: { y: { position: 'left', title: { display: true, text: 'V' } }, y1: { position: 'right', title: { display: true, text: 'kW' }, grid: { drawOnChartArea: false } } } },
+    options: { animation: false, scales: { y: { position: 'left', title: { display: true, text: 'V' } }, y1: { position: 'right', display: demand !== '', title: { display: true, text: demand }, grid: { drawOnChartArea: false } } } },
   });
 }

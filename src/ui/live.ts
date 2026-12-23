@@ -212,11 +212,13 @@ export function mountLive(root: HTMLElement): void {
       const digits = (s?: string) => s?.match(/\d{8,}/)?.[0];
       const seen = digits(name), wanted = listed && !offList.checked ? [listed.name, serials.get(listed.mac)].map(digits).filter((s): s is string => !!s) : [];
       if (seen && wanted.length && !wanted.some((w) => seen.endsWith(w) || w.endsWith(seen))
-        && !sameMeter.has(listed!.mac + name) && !confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
-        transport.disconnect();
-        throw new Error(`ยกเลิก: ${name} ไม่ใช่ ${listed!.name}`);
+        && !sameMeter.has(listed!.mac + name)) {
+        if (!confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
+          transport.disconnect();
+          throw new Error(`ยกเลิก: ${name} ไม่ใช่ ${listed!.name}`);
+        }
+        sameMeter.add(listed!.mac + name); // only what the user confirmed
       }
-      if (listed) sameMeter.add(listed.mac + name);
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
       const m: MeterEntry = listed && !offList.checked ? listed
         : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: pw.value, type: Number(typeSel.value) as 1 | 3, descriptor: 'นอกรายชื่อ (สแกน)' };

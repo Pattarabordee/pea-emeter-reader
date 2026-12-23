@@ -22,6 +22,13 @@ describe('sapText', () => {
   it('returns null without an import demand column', () => {
     expect(sapText('1', { ...load(), columns: [load().columns[0]] })).toBeNull();
   });
+
+  it('makes no file from demand whose scale the meter would not give, and the CSV calls it raw', () => {
+    expect(sapText('1', { ...load(''), noScale: ['demandImport'] })).toBeNull();
+    expect(sapText('1', load(''))).toBeNull();
+    expect(sapText('1', { ...load(), noScale: ['demandImport'] })).toBeNull();
+    expect(profileCsv({ ...load(''), noScale: ['demandImport'] })).toContain('demandImport [1.0.1.27.0.255] (ค่าดิบ)');
+  });
 });
 
 describe('profileCsv', () => {

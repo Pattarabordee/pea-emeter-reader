@@ -341,4 +341,26 @@ describe('another meter than the one selected', () => {
     expect(v.text(v.live)).toContain('ยกเลิก');
     expect(v.log.gets).toBe(0);
   });
+
+  it('still asks after the same device was used as an off-list meter', async () => {
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    const v = await visit({ name: 'GK009900000077' });
+    const off = [...v.live.querySelectorAll('label')].find((l) => l.textContent!.includes('นอกรายชื่อ'))!.querySelector('input')!;
+    const tick = async (on: boolean) => { off.checked = on; off.dispatchEvent(new Event('change')); await vi.advanceTimersByTimeAsync(100); v.live.querySelector<HTMLInputElement>('input[type=password]')!.value = PASSWORD; };
+    await tick(true);
+    v.press(v.live, 'เชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(v.text(v.live)).toContain('อัปเดต');
+    expect(ask).not.toHaveBeenCalled();
+    v.press(v.live, 'หยุดเชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(5000);
+    await tick(false);
+    v.press(v.live, 'เชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(1000);
+    if (!ask.mock.calls.length) { v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(1000); }
+    vi.unstubAllGlobals();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(v.text(v.live)).toContain('ยกเลิก');
+  });
 });
