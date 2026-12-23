@@ -84,9 +84,13 @@ export function judgeLeak(state: LeakState, p: ProfileData, type: 1 | 3): LeakRe
     // a load that switches between the two reads looks like a difference, so every sample must agree
     const apart = pairs.filter((x) => x.d >= tolerance(x.top)).length;
     const w = pairs.reduce((x, y) => (y.d > x.d ? y : x)), seen = `สายไฟ ${w.l.toFixed(3)} A นิวทรัล ${w.n.toFixed(3)} A`;
-    if (!apart) return { level: 'ok', text: `กระแสไปและกลับใกล้เคียงกัน (${seen}) วิธีนี้ตรวจไม่พบไฟรั่วที่ต่ำกว่า ${tolerance(w.top).toFixed(2)} A จึงควรวัดตอนปลดโหลดและตอนปลดเมนด้วย` };
-    if (apart < pairs.length || pairs.length < 2) return { level: 'unknown', text: `ค่าต่างไม่คงที่ (${seen}) โหลดอาจเปลี่ยนระหว่างอ่าน ให้วัดใหม่ตอนโหลดนิ่ง` };
-    return { level: 'suspect', text: `กระแสไปและกลับไม่เท่ากันทุกครั้งที่อ่าน (${seen}) อาจมีไฟรั่วลงดิน หรือนิวทรัลต่อร่วมกับจุดอื่น` };
+    // with the earth bonded to the neutral at the main board, a leak to earth comes back through the meter's neutral
+    if (!apart) return { level: 'ok', text: `กระแสไปและกลับใกล้เคียงกัน (${seen}) วิธีนี้ตรวจไม่พบไฟรั่วที่ต่ำกว่า ${tolerance(w.top).toFixed(2)} A และอาจไม่เห็นไฟรั่วในบ้านที่ต่อสายดินร่วมกับนิวทรัลที่ตู้เมน จึงควรวัดตอนปลดโหลดและตอนปลดเมนด้วย` };
+    const back = pairs.filter((x) => x.n > x.l).length; // samples with more current in the neutral than in the line
+    if (apart < pairs.length || pairs.length < 2 || (back && back < pairs.length)) return { level: 'unknown', text: `ค่าต่างไม่คงที่ (${seen}) โหลดอาจเปลี่ยนระหว่างอ่าน ให้วัดใหม่ตอนโหลดนิ่ง` };
+    return { level: 'suspect', text: back
+      ? `นิวทรัลมีกระแสมากกว่าสายไฟทุกครั้งที่อ่าน (${seen}) มักเกิดจากนิวทรัลต่อร่วมกับจุดอื่น หรือโหลดต่อข้ามมิเตอร์ มากกว่าไฟรั่ว ถ้าสายเฟสกับนิวทรัลสลับกันอยู่ อาจเป็นไฟรั่วลงดิน`
+      : `กระแสกลับทางนิวทรัลน้อยกว่าสายไฟทุกครั้งที่อ่าน (${seen}) อาจมีไฟรั่วลงดิน หรือกระแสบางส่วนกลับทางสายดินที่ต่อร่วมกับนิวทรัล ให้วัดตอนปลดโหลดด้วย ถ้าตอนนั้นปกติ จุดที่รั่วอาจอยู่ในเครื่องใช้ไฟฟ้าที่ถอดปลั๊กไป` };
   }
 
   const phases = type === 1 ? ['current'] : ['current', 'currentL2', 'currentL3'];

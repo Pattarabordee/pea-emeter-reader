@@ -109,6 +109,11 @@ describe('mountHistory', { timeout: 20_000 }, () => {
     s.root.querySelectorAll('select')[1].value = 'mainOff';
     s.click('วัดไฟรั่ว'); await s.done();
     expect(s.status.textContent).toMatch(/⚠️.*0\.200 A/);
-    expect((await s.db.listReads())[0].profile).toMatchObject({ kind: 'live', note: expect.stringContaining('ปลดเมน') });
+    const { profile } = (await s.db.listReads())[0];
+    expect(profile).toMatchObject({ kind: 'live', note: expect.stringContaining('ปลดเมน'), result: s.status.textContent });
+    const { profileCsv } = await import('../export/profileFiles');
+    const [head, row] = profileCsv(profile).split('\r\n');
+    expect(head).toMatch(/,สภาพตอนวัด,ผล$/);
+    expect(row).toMatch(/ปลดเมน.*⚠️/);
   });
 });

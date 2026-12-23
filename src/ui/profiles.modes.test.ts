@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   readBillingMode: vi.fn(), read24hVoltage: vi.fn(), getPending: vi.fn(),
+  saveRead: vi.fn(async (_r: { profile: object }) => 1),
   removePending: vi.fn(async (_mac: string, _rows: unknown[]) => {}),
   clearProgress: vi.fn(async (_mac: string) => {}), download: vi.fn(), drawLoadChart: vi.fn(),
 }));
 vi.mock('../profiles/billingMode', () => ({ readBillingMode: m.readBillingMode }));
 vi.mock('../profiles/voltage24h', () => ({ read24hVoltage: m.read24hVoltage }));
-vi.mock('../store/db', () => ({ getPending: m.getPending, clearProgress: m.clearProgress, removePending: m.removePending }));
+vi.mock('../store/db', () => ({ getPending: m.getPending, clearProgress: m.clearProgress, removePending: m.removePending, saveRead: m.saveRead }));
 vi.mock('../export/export', async (o) => ({ ...(await o<object>()), download: m.download }));
 vi.mock('./chart', () => ({ drawLoadChart: m.drawLoadChart }));
 import { mountProfiles } from './profiles';
@@ -115,7 +116,7 @@ describe('fast read modes', () => {
     m.readBillingMode.mockResolvedValue(read);
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1));
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1, expect.any(Function)));
     await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
     btn(root, 'ส่งออกไฟล์').click();
     await vi.waitFor(() => expect(m.download.mock.calls[0]?.[0]).toMatch(/^GK009900000001_billing_/));
@@ -151,6 +152,40 @@ describe('fast read modes', () => {
     expect(csv).toContain('+07:00,230');
     expect(csv).toContain('missing,missing');
     expect(csv).toContain('periodSec');
+  });
+
+  it('the bill is kept as soon as it is read, and stays kept when the load read after it fails', async () => {
+    m.readBillingMode.mockImplementation(async (_c, _k, _t, keep) => { await keep({ kind: 'billing', rows: [[0], [0]] }); throw new Error('link lost'); });
+    const saved = vi.fn(); shared.saved = saved;
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('ไม่สำเร็จ'));
+    expect(m.saveRead).toHaveBeenCalledWith(expect.objectContaining({ mac: 'AA:BB', name: 'M', profile: { kind: 'billing', rows: [[0], [0]] } }));
+    expect(root.textContent).toContain('เก็บไว้ที่หน้า ย้อนหลัง แล้ว: บิล 2 แถว');
+    expect(saved).toHaveBeenCalled();
+    m.readBillingMode.mockReset();
+  });
+
+  it('a bill that could not be saved can be downloaded, also after pq was saved and the load read failed', async () => {
+    m.saveRead.mockRejectedValueOnce(new Error('full'));
+    const p = (kind: string) => ({ kind, periodSec: 0, columns: [{ key: 'kwhImport', obis: 'x', unit: 'kWh' }], rows: [[0, 7]] });
+    m.readBillingMode.mockImplementation(async (_c, _k, _t, keep) => { await keep(p('billing')); await keep(p('event')); throw new Error('link lost'); });
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('ไม่สำเร็จ'));
+    expect(root.textContent).toContain('แล้ว: PQ 1 แถว');
+    expect(root.textContent).toContain('บันทึกบิลลงเครื่องไม่ได้ (full)');
+    btn(root, 'ดาวน์โหลดบิล (CSV)').click();
+    expect(m.download.mock.calls[0][0]).toBe('billing-M.csv');
+    expect(m.download.mock.calls[0][1]).toContain(',7');
+    m.readBillingMode.mockReset();
+  });
+
+  it('24 h of voltage is kept too, and a failed save says to export', async () => {
+    m.read24hVoltage.mockResolvedValue({ periodSec: 900, unchecked: false, rows: [[rd('clock', 5), rd('voltageL1Avg', 230)]] });
+    m.saveRead.mockRejectedValueOnce(new Error('full'));
+    btn(root, 'แรงดัน 24 ชม.').click();
+    await vi.waitFor(() => expect(root.textContent).toContain('บันทึกแรงดันลงเครื่องไม่ได้ (full) ให้ดาวน์โหลด'));
+    expect(m.saveRead.mock.calls[0][0].profile).toMatchObject({ kind: 'load', note: 'แรงดัน 24 ชม.', gapless: true, rows: [[5, 230]] });
+    expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false);
   });
 
   it('no voltage column shows the error, no chart, link kept', async () => {

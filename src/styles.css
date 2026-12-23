@@ -73,7 +73,7 @@ tr.missing td, tr.warn td { color: var(--warn); }
 tr.warn td { font-weight: 600; background: #fff6f5; }
 .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: var(--radius); }
 .chartbox { position: relative; height: 16rem; padding: .6rem; }
-.mapbox { height: 58vh; min-height: 18rem; padding: 0; overflow: hidden; }
+.mapbox { isolation: isolate; /* Leaflet's own z-index values stay below the app bar */ height: 58vh; min-height: 18rem; padding: 0; overflow: hidden; }
 .status { color: var(--mute); font-size: .9rem; min-height: 1.1em; }
 
 /* live dashboard: one hero figure + KPI tiles */
