@@ -6,6 +6,8 @@ import { mountHistory } from './history';
 import { mountMap } from './map';
 import { icon, type IconName } from './icons';
 
+declare const __BUILD__: string; // build time (Thai), from vite.config.ts: tells a cached old version from the current one
+
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -60,7 +62,7 @@ export function mountApp(root: HTMLElement): void {
   bench.href = 'bench.html'; // relative, so it follows the Pages base path
   const benchP = el('p');
   benchP.append(bench);
-  live.append(adv, benchP, el('p', 'status', 'Icons by IconSaga · iconsaga.com'));
+  live.append(adv, benchP, el('p', 'status', `รุ่น ${__BUILD__} · Icons by IconSaga · iconsaga.com`));
 
   // Billing/Load/PQ click the profile tab buttons mountProfiles renders (first div of the section), in that order.
   const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('div > button');

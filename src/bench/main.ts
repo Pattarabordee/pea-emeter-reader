@@ -109,7 +109,7 @@ root.append(
   lab('ขนาดก้อนเขียนที่ทดสอบ (ไบต์)', chunks), bPhone,
   radioSec,
   h('h2', 'ผล'), bSave, summary, table,
-  h('p', `รุ่นหน้าทดสอบ: ${__BUILD__} UTC`),
+  h('p', `รุ่นหน้าทดสอบ: ${__BUILD__}`),
 );
 
 let radio: RadioHead | undefined;
