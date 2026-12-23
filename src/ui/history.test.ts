@@ -96,7 +96,7 @@ describe('mountHistory', { timeout: 20_000 }, () => {
       const s = await open(c);
       s.click('เก็บครบทุกชุด');
       await vi.waitFor(() => expect(late).toBeDefined());
-      vi.advanceTimersByTime(95_000);
+      vi.advanceTimersByTime(155_000);
       await s.done();
       late(); await new Promise((r) => setTimeout(r, 50));
       expect(s.status.textContent).toContain('ไม่สำเร็จ');

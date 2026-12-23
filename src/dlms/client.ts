@@ -4,10 +4,12 @@ import { ByteReader, decodeData } from './axdr';
 import { buildGetNormal, buildGetNext, parseGetResponse, type SelectiveAccess } from './get';
 import { obisToBytes } from './obis';
 import type { DlmsData } from './types';
+import { decodeHdlc } from './hdlc';
 
 export interface Transport {
   write(b: Uint8Array): Promise<void>;
-  onData(cb: (b: Uint8Array) => void): void;
+  /** `cb` returns false for a frame that answers nothing (a repeat, or damaged): the transport keeps waiting. */
+  onData(cb: (b: Uint8Array) => unknown): void;
   /** Optional: call `cb` when the link under this transport is gone. */
   onLost?(cb: () => void): void;
 }
@@ -15,13 +17,14 @@ export interface Transport {
 const LLC_TX = [0xe6, 0xe6, 0x00]; // client -> meter
 const LLC_RX = [0xe6, 0xe7, 0x00]; // meter -> client
 const MAX_RECONNECTS = 3;
-const RECONNECT_TIMEOUT_MS = 10000;
+const RECONNECT_TIMEOUT_MS = 20_000; // longer than the BLE transport's own limit for one connect
 
 export class DlmsClient {
   private session: HdlcSession;
   private queue: Array<HdlcEvent | Error> = [];
   private waiter?: { resolve: (e: HdlcEvent) => void; reject: (e: Error) => void };
-  private lost = false;
+  private lost = false; // the link is gone or out of step: only a fresh one helps
+  private wantRr = false;
 
   /** `reopen` (optional) brings up a fresh link to the same meter. With it, a GET that dies because the link
    *  dropped reconnects, associates again and is asked again. Field run 2026-11-19: with a weak signal the link
@@ -32,7 +35,7 @@ export class DlmsClient {
   }
 
   private bind(t: Transport): void {
-    t.onData((b) => { if (t === this.t) this.handleFrame(b); }); // a replaced transport may still deliver: ignore it
+    t.onData((b) => (t === this.t ? this.handleFrame(b) : undefined)); // a replaced transport may still deliver: ignore it
     t.onLost?.(() => {
       if (t !== this.t) return;
       this.lost = true;
@@ -44,7 +47,7 @@ export class DlmsClient {
     const reopen = this.o.reopen!;
     const t = await Promise.race([
       reopen(),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('reconnect: no link in 10s')), RECONNECT_TIMEOUT_MS)),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('reconnect: no link in 20s')), RECONNECT_TIMEOUT_MS)),
     ]);
     this.t = t;
     this.session = new HdlcSession(this.o.clientAddr, this.o.serverAddr);
@@ -64,14 +67,21 @@ export class DlmsClient {
     } else this.queue.push(e);
   }
 
-  private handleFrame(b: Uint8Array): void {
+  private handleFrame(b: Uint8Array): boolean | void {
+    try { decodeHdlc(b); } catch { return false; } // bytes went missing on the way: the resend brings the frame again
     try {
       const ev = this.session.onReceive(b);
-      if (ev.kind === 'needMore') this.t.write(ev.rr).catch((e) => this.push(e as Error));
+      if (ev.kind === 'repeat' || (ev.kind === 'rr' && !this.wantRr)) return false;
+      if (ev.kind === 'needMore') this.t.write(ev.rr).catch((e) => this.broke(e));
       else this.push(ev);
     } catch (e) {
-      this.push(e as Error);
+      this.broke(e);
     }
+  }
+
+  private broke(e: unknown): void {
+    this.lost = true;
+    this.push(e as Error);
   }
 
   private next(): Promise<HdlcEvent> {
@@ -91,8 +101,9 @@ export class DlmsClient {
     const llc = new Uint8Array([...LLC_TX, ...apdu]);
     const frames = this.session.sendInfo(llc);
     for (let i = 0; i < frames.length; i++) {
-      await this.t.write(frames[i]);
-      if (i < frames.length - 1) await this.expect('rr');
+      this.wantRr = i < frames.length - 1;
+      try { await this.t.write(frames[i]); } catch (e) { this.lost = true; throw e; }
+      if (this.wantRr) await this.expect('rr');
     }
     const { apdu: resp } = await this.expect('info');
     if (LLC_RX.some((v, i) => resp[i] !== v)) throw new Error('DLMS: bad LLC header in response');
@@ -114,12 +125,27 @@ export class DlmsClient {
     throw new Error(`AARE rejected: ${tried.join(' | ')}`);
   }
 
+  /** associate(), started over on a fresh link when the link drops meanwhile. A refusal is final: a wrong password
+   *  is never sent again. */
+  async open(): Promise<void> {
+    await this.retry(async (fresh) => { if (!fresh) await this.associate(); });
+  }
+
   async get(classId: number, obis: string, attr: number, access?: SelectiveAccess): Promise<DlmsData> {
+    return this.retry(() => this.getOnce(classId, obis, attr, access));
+  }
+
+  /** `fresh` = this try began with a reconnect, which has associated already. */
+  private async retry<T>(run: (fresh: boolean) => Promise<T>): Promise<T> {
     let err: unknown;
     for (let attempt = 0; attempt <= MAX_RECONNECTS; attempt++) {
       try {
-        if (this.lost && this.o.reopen) await this.reconnect();
-        return await this.getOnce(classId, obis, attr, access);
+        const fresh = this.lost && !!this.o.reopen;
+        if (fresh) {
+          if (attempt > 1) await new Promise((r) => setTimeout(r, 500 * attempt));
+          await this.reconnect();
+        }
+        return await run(fresh);
       } catch (e) {
         err = e;
         if (!this.lost || !this.o.reopen) throw e; // a refusal or a decode error: reconnecting would not help

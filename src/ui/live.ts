@@ -9,7 +9,8 @@ import { readPicked } from './readFile';
 import { renderDashboard } from './dashboard';
 
 const TIMEOUT_MS = 10_000;
-export const READ_TIMEOUT_MS = 30_000; // whole readLive batch (6-15 sequential GETs over 20-byte BLE chunks); field test tunes it
+export const READ_TIMEOUT_MS = 90_000; // whole readLive batch, with room for the client's own reconnects
+const OPEN_TIMEOUT_MS = 60_000; // SNRM + AARQ, with the same room
 const INTERVAL_MS = 2_000;
 
 /** Pure: value+unit, OBIS and raw per row. A missing reading shows "—", never 0. */
@@ -110,7 +111,9 @@ export function mountLive(root: HTMLElement): void {
     } catch (e) { status.textContent = `Import failed: ${(e as Error).message}`; }
   };
 
-  const why = (e: unknown) => ((e as Error).message === 'link lost'
+  const why = (e: unknown) => (/^AARE rejected/.test((e as Error).message)
+    ? `มิเตอร์ปฏิเสธ รหัสผ่านอาจไม่ถูก: ตรวจรหัสก่อน อย่าลองซ้ำหลายครั้ง (${(e as Error).message})`
+    : (e as Error).message === 'link lost'
     ? 'Bluetooth หลุดและต่อใหม่ไม่ได้: เข้าใกล้มิเตอร์แล้วกด Connect ใหม่' : `Error: ${(e as Error).message}`);
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: { transport: BleTransport; client: DlmsClient } | undefined;
@@ -178,7 +181,7 @@ export function mountLive(root: HTMLElement): void {
         },
       });
       session = { transport, client };
-      await withTimeout(client.associate(), 'associate');
+      await withTimeout(client.open(), 'associate', OPEN_TIMEOUT_MS);
       shared.client = client; shared.meter = m;
       if (m.mac) await setPassword(m.mac, pw.value); // only a password that worked is persisted; off-list has no stable key
       await setPassword(COMMON, pw.value);

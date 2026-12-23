@@ -21,6 +21,8 @@ export function chunk(bytes: Uint8Array, mtu: number): Uint8Array<ArrayBuffer>[]
 export class FrameReassembler {
   private buf: number[] | null = null;
 
+  reset(): void { this.buf = null; }
+
   feed(bytes: Uint8Array): Uint8Array[] {
     const out: Uint8Array<ArrayBuffer>[] = [];
     for (const b of bytes) {
@@ -52,9 +54,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export const RESEND_MS = 1500; // first reply frame arrives within 0.5 s in the field
 const MAX_RESENDS = 2;
+export const GIVE_UP_MS = 9000; // after the last resend: long, because a meter preparing a big answer is not a dead one
+const CONNECT_TRIES = 3;
+const CONNECT_MS = 15_000;
 
 export class BleTransport implements Transport {
-  private cb: (b: Uint8Array) => void = () => {};
+  private cb: (b: Uint8Array) => unknown = () => {};
   private readonly re = new FrameReassembler();
   // Field run 2026-11-19 (5 to 30 m): reads failed by stalling with the link still up, never by a refusal. So a frame
   // that gets no reply is sent again as it was (an HDLC retransmission: same sequence numbers).
@@ -81,7 +86,7 @@ export class BleTransport implements Transport {
       for (const f of this.re.feed(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength))) {
         recordFrame('rx', f); // whole reassembled frame; read-only tee
         clearTimeout(this.timer); // the meter answered: nothing to send again
-        this.cb(f);
+        if (this.cb(f) === false && this.last) this.arm(); // a repeat or a damaged frame: the answer is still to come
       }
     });
     // A dropped link ends this transport for good. `server` is the device's one GATT object and reads "connected"
@@ -89,7 +94,7 @@ export class BleTransport implements Transport {
     this.onLost(() => { clearTimeout(this.timer); this.last = undefined; });
   }
 
-  onData(cb: (b: Uint8Array) => void): void {
+  onData(cb: (b: Uint8Array) => unknown): void {
     this.cb = cb;
   }
 
@@ -108,12 +113,17 @@ export class BleTransport implements Transport {
 
   private arm(): void {
     clearTimeout(this.timer);
+    const spent = this.again >= MAX_RESENDS;
     this.timer = setTimeout(() => {
-      if (!this.last || this.again >= MAX_RESENDS || !this.server.connected) return;
+      if (!this.last || !this.server.connected) return;
+      // Silent with the link still up: drop the link, so onLost fires and the client reconnects and asks again.
+      if (spent) { this.disconnect(); return; }
       this.again++; this.resent++;
+      this.re.reset(); // half a reply would swallow the start of the repeated one
       recordFrame('tx', this.last);
-      this.send(this.last).then(() => this.arm(), () => { /* link gone: onLost reports it */ });
-    }, RESEND_MS);
+      const again = () => { if (this.last) this.arm(); };
+      this.send(this.last).then(again, again); // a failed write counts as silence; a lost link has cleared `last`
+    }, spent ? GIVE_UP_MS : RESEND_MS);
   }
 
   private async send(b: Uint8Array): Promise<void> {
@@ -134,10 +144,10 @@ export class BleTransport implements Transport {
   }
 }
 
-/** Names a meter may advertise, given its serial or list name. Field run 2026-11-19: serial 6500567727 advertised
- *  as "RE6500567727", so a bare number is also tried with the RE prefix. */
+/** Names a meter may advertise, given its serial or list name. Field scans: IPOWER advertises the bare serial,
+ *  K.Y. puts RE in front of it and GUNKUL puts GK00. */
 export function advertisedNames(names: string[]): string[] {
-  return [...new Set(names.flatMap((n) => (/^\d+$/.test(n) ? [n, `RE${n}`] : [n])))];
+  return [...new Set(names.flatMap((n) => (/^\d+$/.test(n) ? [n, `RE${n}`, `GK00${n}`] : [n])))];
 }
 
 /** requestDevice options: narrow the chooser to one meter by advertised name, else show every BLE device like nRF's
@@ -155,12 +165,33 @@ export async function connectMeter(chunkSize?: number, names: string[] = []): Pr
   const device = await navigator.bluetooth.requestDevice(deviceRequest(names));
   // reopen: a new link to the same device with no chooser (field run 2026-11-19: Bluefy reconnects in about 1 s)
   const reopen = () => openTransport(device, chunkSize);
-  return { transport: await reopen(), name: device.name ?? '', reopen };
+  for (let n = 1; ; n++) {
+    try { return { transport: await reopen(), name: device.name ?? '', reopen }; } catch (e) {
+      if (n >= CONNECT_TRIES) throw e; // a first connect often fails on a weak signal and works a moment later
+      await sleep(500 * n);
+    }
+  }
 }
 
+/** One try, bounded: a connect or a service search that hangs is cut off, so the caller can try again. */
 async function openTransport(device: BluetoothDevice, chunkSize?: number): Promise<BleTransport> {
-  if (!device.gatt) throw new Error('device has no GATT');
-  const server = await device.gatt.connect();
+  const gatt = device.gatt;
+  if (!gatt) throw new Error('device has no GATT');
+  if (gatt.connected) gatt.disconnect(); // a transport left over from the last try must not keep listening
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      openOnce(gatt, chunkSize),
+      new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('ต่อ Bluetooth ไม่ติด')), CONNECT_MS); }),
+    ]);
+  } catch (e) {
+    gatt.disconnect(); // also cancels a connect still in progress
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+async function openOnce(gatt: BluetoothRemoteGATTServer, chunkSize?: number): Promise<BleTransport> {
+  const server = await gatt.connect();
   let chars: BluetoothRemoteGATTCharacteristic[] = [];
   for (const s of SERVICE_UUIDS) {
     try {
@@ -174,7 +205,6 @@ async function openTransport(device: BluetoothDevice, chunkSize?: number): Promi
   const writeChar = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse);
   const notifyChar = chars.find((c) => c.properties.notify);
   if (!writeChar || !notifyChar) {
-    server.disconnect();
     throw new Error('write/notify characteristics not found');
   }
   await notifyChar.startNotifications();

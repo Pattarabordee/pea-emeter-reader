@@ -5,7 +5,8 @@ export type HdlcEvent =
   | { kind: 'ua' }
   | { kind: 'rr' }
   | { kind: 'info'; apdu: Uint8Array }
-  | { kind: 'needMore'; rr: Uint8Array };
+  | { kind: 'needMore'; rr: Uint8Array }
+  | { kind: 'repeat' }; // a frame we already have: our request was sent twice, or our RR got lost
 
 const SNRM = 0x93, DISC = 0x53, UA = 0x73;
 
@@ -13,6 +14,7 @@ export class HdlcSession {
   private ns = 0; // next send sequence
   private nr = 0; // next expected receive sequence
   private buf: Uint8Array[] = [];
+  private up = false; // the UA for our SNRM has arrived
   private readonly dest: number;
   private readonly src: number;
 
@@ -27,6 +29,7 @@ export class HdlcSession {
   }
 
   snrm(): Uint8Array {
+    this.up = false;
     return this.frame(SNRM);
   }
 
@@ -48,6 +51,8 @@ export class HdlcSession {
   onReceive(bytes: Uint8Array): HdlcEvent {
     const f = decodeHdlc(bytes);
     if (f.control === UA) {
+      if (this.up) return { kind: 'repeat' };
+      this.up = true;
       this.ns = this.nr = 0;
       this.buf = [];
       return { kind: 'ua' };
@@ -57,6 +62,7 @@ export class HdlcSession {
       this.buf = [];
       throw new Error(`HDLC: unexpected control 0x${f.control.toString(16)}`);
     }
+    if (((f.control >> 1) & 7) === ((this.nr + 7) & 7)) return { kind: 'repeat' };
     if (((f.control >> 1) & 7) !== this.nr) throw new Error('HDLC: out-of-sequence I-frame');
     this.nr = (this.nr + 1) & 7;
     if (f.info) this.buf.push(f.info);
