@@ -140,6 +140,18 @@ describe('readBillingMode', () => {
     expect(await cell()).toMatchObject({ value: 1.003, unit: 'W' });
   });
 
+  it('units that older versions guessed are gone from saved reads and queues, and those rows can still be cleared', async () => {
+    const column = { key: 'demandImport', obis: demand, unit: 'kW', scaler: 0 };
+    await db.saveRead({ mac: 'M', name: '9900000001', at: 1, profile: { kind: 'load', obis: LOAD, periodSec: 900, entries: 1, columns: [column], rows: [[0, 873000]] } } as never);
+    expect((await db.listReads())[0].profile).toMatchObject({ columns: [{ unit: '' }], noScale: ['demandImport'] });
+    const row = saved(clockAt(1)).map((r) => (r.obis === demand ? { ...r, raw: 1003, value: 1003, unit: 'kW', missing: false } : r));
+    await db.appendPending('M-guess', [row], { from: 1, to: 1 });
+    const { rows } = (await db.getPending('M-guess'))!;
+    expect(rows[0].find((r) => r.obis === demand)).toMatchObject({ raw: 1003, unit: '' });
+    await db.removePending('M-guess', rows);
+    expect(await db.getPending('M-guess')).toBeUndefined();
+  });
+
   it('a queue stays unchecked until the unchecked rows are gone, also one from an older version', async () => {
     const mac = 'M-doubt';
     await db.appendPending(mac, [saved(null)], { from: 1, to: 1, unchecked: true });

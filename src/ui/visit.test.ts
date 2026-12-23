@@ -363,4 +363,29 @@ describe('another meter than the one selected', () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(v.text(v.live)).toContain('ยกเลิก');
   });
+
+  it('asks when the name on the air has no number at all', async () => {
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    const v = await visit({ name: 'BLE-Meter' });
+    v.press(v.live, 'เชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.unstubAllGlobals();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(v.log.gets).toBe(0);
+  });
+
+  it('a pick on the map while an off-list meter still connects does not rename that meter', async () => {
+    const v = await visit({ name: 'GK009900000077', failConnects: 1 });
+    const { shared } = await import('./live');
+    const off = [...v.live.querySelectorAll('label')].find((l) => l.textContent!.includes('นอกรายชื่อ'))!.querySelector('input')!;
+    off.checked = true; off.dispatchEvent(new Event('change'));
+    await vi.advanceTimersByTimeAsync(100);
+    v.live.querySelector<HTMLInputElement>('input[type=password]')!.value = PASSWORD;
+    v.press(v.live, 'เชื่อมต่อ');
+    shared.pick!('00:99:00:00:00:02', '9900000002', '1');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(v.text(v.live)).toContain('GK009900000077 · อัปเดต');
+    expect(shared.meter).toMatchObject({ name: 'GK009900000077', mac: '' });
+  });
 });

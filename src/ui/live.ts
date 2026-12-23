@@ -1,6 +1,6 @@
 import { bangkokIso } from '../export/format';
 import { DlmsClient } from '../dlms/client';
-import { connectMeter, type BleTransport } from '../ble/transport';
+import { advertisedNames, connectMeter, type BleTransport } from '../ble/transport';
 import { readLive } from '../profiles/live';
 import type { Reading } from '../profiles/templates';
 import { parseMeterList, type MeterEntry } from '../store/meterList';
@@ -197,11 +197,13 @@ export function mountLive(root: HTMLElement): void {
     if (!offList.checked && !listed) { status.textContent = 'นำเข้าไฟล์รายชื่อแล้วเลือกมิเตอร์ก่อน หรือติ๊ก "มิเตอร์นอกรายชื่อ"'; return; }
     pw.value = pw.value.trim(); // a pasted password often carries a trailing space or newline
     if (!pw.value) { pw.hidden = false; status.textContent = 'ใส่รหัสผ่านมิเตอร์ก่อน'; return; }
+    // as they are at this press: a pick on the map may change all of them while this one still connects
+    const off = offList.checked, secret = pw.value, type = Number(typeSel.value) as 1 | 3;
     connect.disabled = true; stop.disabled = false; shared.linking = true;
     const mine = ++attempt;
     status.textContent = 'กำลังเชื่อมต่อ… เลือกมิเตอร์ในหน้าต่าง Bluetooth';
     try {
-      const names = listed && !offList.checked && !noFilter.has(listed.mac)
+      const names = listed && !off && !noFilter.has(listed.mac)
         ? [...new Set([listed.name, serials.get(listed.mac)].filter((s): s is string => !!s))] : [];
       const { transport, name, reopen } = await connectMeter(undefined, names, () => mine !== attempt).catch((e) => { // first await after the click keeps the user gesture
         if (!names.length || (e as Error).name !== 'NotFoundError') throw e;
@@ -210,22 +212,22 @@ export function mountLive(root: HTMLElement): void {
       });
       if (mine !== attempt) { transport.disconnect(); return; }
       const digits = (s?: string) => s?.match(/\d{8,}/)?.[0];
-      const seen = digits(name), wanted = listed && !offList.checked ? [listed.name, serials.get(listed.mac)].map(digits).filter((s): s is string => !!s) : [];
-      if (seen && wanted.length && !wanted.some((w) => seen.endsWith(w) || w.endsWith(seen))
-        && !sameMeter.has(listed!.mac + name)) {
-        if (!confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
+      const seen = digits(name), known = listed && !off ? [listed.name, serials.get(listed.mac)].filter((s): s is string => !!s) : [];
+      const isKnown = (k: string) => { const w = digits(k); return (!!name && advertisedNames([k]).includes(name)) || (!!seen && !!w && (seen.endsWith(w) || w.endsWith(seen))); };
+      if (listed && !off && !known.some(isKnown) && !sameMeter.has(listed.mac + name)) { // also a name that tells nothing: only the user can say
+        if (!confirm(`เลือก ${name || 'เครื่องที่ไม่แสดงชื่อ'} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
           transport.disconnect();
-          throw new Error(`ยกเลิก: ${name} ไม่ใช่ ${listed!.name}`);
+          throw new Error(`ยกเลิก: ${name || 'เครื่องที่เลือก'} ไม่ใช่ ${listed.name}`);
         }
-        sameMeter.add(listed!.mac + name); // only what the user confirmed
+        sameMeter.add(listed.mac + name); // only what the user confirmed
       }
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
-      const m: MeterEntry = listed && !offList.checked ? listed
-        : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: pw.value, type: Number(typeSel.value) as 1 | 3, descriptor: 'นอกรายชื่อ (สแกน)' };
+      const m: MeterEntry = listed && !off ? listed
+        : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: secret, type, descriptor: 'นอกรายชื่อ (สแกน)' };
       // When the link drops mid-read the client reconnects through this (no chooser) and asks again; every screen
       // shares this client, so Billing/Load/PQ reads recover the same way. Not after Stop: end() clears `session`.
       const client: DlmsClient = new DlmsClient(transport, {
-        clientAddr: 32, serverAddr: 1, password: new TextEncoder().encode(pw.value),
+        clientAddr: 32, serverAddr: 1, password: new TextEncoder().encode(secret),
         reopen: async () => {
           if (session?.client !== client) throw new Error('stopped');
           status.textContent = 'Bluetooth หลุด กำลังต่อใหม่…';
@@ -241,8 +243,8 @@ export function mountLive(root: HTMLElement): void {
       shared.client = client; shared.meter = m; shared.linking = false;
       localStorage.setItem(CONNECTED, '1');
       help.open = false;
-      if (m.mac) await setPassword(m.mac, pw.value); // only a password that worked is persisted; off-list has no stable key
-      await setPassword(COMMON, pw.value);
+      if (m.mac) await setPassword(m.mac, secret); // only a password that worked is persisted; off-list has no stable key
+      await setPassword(COMMON, secret);
       pw.hidden = true; // it worked: nothing to retype (an earlier failed try may have shown the box)
       const tick = async () => {
         if (shared.busy || shared.waiting || session?.client !== client) return;

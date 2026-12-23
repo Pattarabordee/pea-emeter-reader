@@ -48,7 +48,7 @@ export async function scaledColumns(client: DlmsClient, obis: string, template: 
     // showed 2129 V for 212.9 V with the meter's own scaler). Force -2 V; other columns take their scaler_unit.
     if (/^1\.\d+\.(12|32|52|72)\.\d+\.\d+\.255$/.test(c.obis)) { cols[i] = { ...c, scaler: -2, unit: 'V' }; continue; }
     const su = await scalerUnitOf(client, objects[i]?.classId ?? 0, c.obis);
-    if (su) cols[i] = { ...c, scaler: su.scaler, unit: su.unit || c.unit };
+    if (su && (su.unit || !c.unit)) cols[i] = { ...c, scaler: su.scaler, unit: su.unit };
     else if (c.unit || [3, 4, 5].includes(objects[i]?.classId)) { cols[i] = { ...c, scaler: 0, unit: '' }; noScale.push(c.key); }
   }
   return { ok, columns: cols, noScale };

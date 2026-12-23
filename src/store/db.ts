@@ -1,6 +1,6 @@
 import { openDB } from 'idb';
 import { scaled } from '../profiles/decode';
-import type { ColumnSpec, Reading } from '../profiles/templates';
+import { isGuess, type ColumnSpec, type Reading } from '../profiles/templates';
 import type { ProfileData } from '../profiles/history';
 import type { Place } from './places';
 import type { MeterEntry } from './meterList';
@@ -45,7 +45,11 @@ export async function saveRead(r: SavedRead): Promise<number> {
 
 /** Newest first. */
 export async function listReads(): Promise<SavedRead[]> {
-  return ((await (await db()).getAll('history')) as SavedRead[]).reverse();
+  const all = (await (await db()).getAll('history')) as SavedRead[];
+  return all.reverse().map((r) => {
+    const p = r.profile, guessed = p.kind === 'live' ? [] : p.columns.filter((c) => isGuess(c.unit)).map((c) => c.key);
+    return guessed.length ? { ...r, profile: { ...p, columns: p.columns.map((c) => (isGuess(c.unit) ? { ...c, unit: '' } : c)), noScale: guessed } } : r;
+  });
 }
 
 export async function deleteRead(id: number): Promise<void> {
@@ -59,6 +63,8 @@ type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][]; uncheck
 
 const doubtful = (q: PendingRec) => !!q.unchecked || !q.older; // versions without `older` did not check
 const byEntry = (e: PendingRec['entries']) => [...e].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+/** A queued row without the units that older versions guessed. */
+const honest = (row: Reading[]) => row.map((r) => (isGuess(r.unit) ? { ...r, unit: '' } : r));
 const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.raw]));
 
 export async function getProgress(mac: string): Promise<Progress | undefined> {
@@ -93,7 +99,7 @@ export async function appendPending(mac: string, rows: Reading[][], meta: { from
 /** `from`/`to` are the entry numbers of the last read; older rows come first and have none. */
 export async function getPending(mac: string): Promise<{ rows: Reading[][]; from?: number; to?: number; unchecked: boolean } | undefined> {
   const cur: PendingRec | undefined = await (await db()).get('pending', mac);
-  const rows = [...(cur?.older ?? []), ...byEntry(cur?.entries ?? [])];
+  const rows = [...(cur?.older ?? []), ...byEntry(cur?.entries ?? [])].map(honest);
   if (!rows.length) return undefined;
   const nums = cur!.entries.map((e) => e[0]);
   const unchecked = doubtful(cur!);
@@ -135,11 +141,11 @@ export async function rescalePending(mac: string, cols: ColumnSpec[]): Promise<v
 
 /** Drops exactly these rows (what a saved file holds); anything queued since stays. */
 export async function removePending(mac: string, rows: Reading[][]): Promise<void> {
-  const gone = new Set(rows.map((r) => JSON.stringify(r)));
+  const id = (r: Reading[]) => JSON.stringify(honest(r)), gone = new Set(rows.map(id));
   const tx = (await db()).transaction('pending', 'readwrite');
   const cur: PendingRec | undefined = await tx.store.get(mac);
-  const entries = (cur?.entries ?? []).filter((e) => !gone.has(JSON.stringify(e[1])));
-  const older = (cur?.older ?? []).filter((r) => !gone.has(JSON.stringify(r)));
+  const entries = (cur?.entries ?? []).filter((e) => !gone.has(id(e[1])));
+  const older = (cur?.older ?? []).filter((r) => !gone.has(id(r)));
   await Promise.all([entries.length || older.length ? tx.store.put({ entries, older, unchecked: doubtful(cur!) }, mac) : tx.store.delete(mac), tx.done]);
 }
 
