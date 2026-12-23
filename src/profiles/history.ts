@@ -52,7 +52,7 @@ async function resumePoint(partials: ProfileData[], from: number, entries: numbe
   for (const { rows } of partials) {
     const at = rows.findIndex((r) => JSON.stringify(r) === JSON.stringify(first.cells));
     const last = from + rows.length - 1 - at;
-    if (at < 0 || last > entries) continue;
+    if (at < 0 || last > entries || rows[rows.length - 1][0] == null) continue;
     if (rows.slice(0, at).some((r, i) => r[0] == null || rows[i + 1][0]! - r[0] > (periodSec || 900) * 1000)) continue;
     const end = last === from ? first : await row(last);
     if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read };

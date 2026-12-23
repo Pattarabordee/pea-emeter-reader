@@ -48,6 +48,14 @@ describe('readRange', () => {
     const timed: ColumnSpec[] = [{ key: 'clock', obis: '0.0.1.0.0.255', kind: 'datetime', scaler: 0, unit: '' }];
     const page = Array.from({ length: 25 }, (_, i): DlmsData => ({ t: 'structure', v: [{ t: 'datetime', v: { date: new Date(i * 9e5), missing: false } }] }));
     const stuck = { get: async () => ({ t: 'array', v: page }) } as unknown as DlmsClient;
+    const timedRows = (n: number) => Array.from({ length: n }, (_, i): DlmsData => ({ t: 'structure', v: [{ t: 'datetime', v: { date: new Date(i * 9e5), missing: false } }] }));
+    let asks = 0;
+    const meter = (cap: number, movesEvery = Infinity) => ({ get: async (_c: number, _o: string, _a: number, a: { fromEntry: number; toEntry: number }) => {
+      const gone = Math.floor(asks++ / movesEvery);
+      return { t: 'array', v: timedRows(600).slice(a.fromEntry - 1 + gone, Math.min(a.toEntry, a.fromEntry - 1 + cap) + gone) };
+    } }) as unknown as DlmsClient;
+    const want = Array.from({ length: 300 }, (_, i) => i * 9e5);
+    for (const m of [meter(1), meter(2), meter(99, 2)]) { asks = 0; expect(vals(await readRange(m, OBIS, timed, 1, 300))).toEqual(want); }
     await expect(readRange(stuck, OBIS, timed, 1, 100)).rejects.toThrow('do not go on');
     let kept = 0;
     await expect(readRange(fake(20, true).client, OBIS, cols, 1, 50, { onChunk: (n) => { kept = n; } })).rejects.toThrow('got 20 of 50');

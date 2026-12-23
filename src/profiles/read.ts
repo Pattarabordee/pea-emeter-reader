@@ -4,7 +4,7 @@ import { decodeRow } from './decode';
 import type { ColumnSpec, Reading } from './templates';
 
 const CHUNK = 25; // a dropped link repeats at most this many rows
-const MAX_MOVED = 5; // rows a full buffer may drop during one read; a meter that ignores where to start also ends here
+const MAX_MOVED = 5; // rows a full buffer may drop between two requests; a meter that ignores where to start also ends here
 
 /** Reads entries fromEntry..toEntry (1-based, inclusive). Falls back once to a plain attr-2 GET + client-side slice
  *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves.
@@ -18,10 +18,10 @@ export async function readRange(
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
   const clockAt = cols.findIndex((c) => c.kind === 'datetime');
-  let last = opts?.after, moved = 0;
+  let last = opts?.after, moved = 0, overlap = true;
   try {
     for (let from = fromEntry; from <= toEntry;) {
-      const again = last && clockAt >= 0 && last[clockAt].value != null ? 1 : 0;
+      const again = overlap && last && clockAt >= 0 && last[clockAt].value != null ? 1 : 0;
       const want = Math.min(CHUNK, toEntry - from + 1) + again;
       let rows = await readRowsByEntry(client, obis, from - again, want);
       if (rows.length > want) { // the meter ignored the range: usable only when it sent the whole buffer
@@ -34,9 +34,11 @@ export async function readRange(
         from--; toEntry--;
         continue;
       }
+      if (again && rows.length === 1) { overlap = false; continue; } // one row per answer: no room for the row already read
       if (!page.length) throw new Error(`profile: no rows from entry ${from} of ${toEntry}`);
       from += page.length; // a meter may cap the rows per answer
       last = page[page.length - 1];
+      moved = 0;
       out.push(...page);
       opts?.onChunk?.(out.length, out);
     }
