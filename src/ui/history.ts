@@ -35,6 +35,7 @@ export function mountHistory(root: HTMLElement): void {
   const evBtn = btn('log แรงดันตก', () => void run('event'));
   const loadBtn = btn('กราฟแรงดัน + ไฟล์ SAP', () => void run('load'));
   const allBtn = btn('เก็บครบทุกชุด', () => void run('all'));
+  allBtn.className = 'primary';
   const stateSel = h('select');
   for (const [k, t] of Object.entries(LEAK_STATES)) stateSel.append(Object.assign(h('option', t), { value: k }));
   const leakBtn = btn('วัดไฟรั่ว', () => void run('leak'));

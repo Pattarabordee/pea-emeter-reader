@@ -15,7 +15,7 @@ export function chartSeries(rows: Reading[][], keys: (k: string) => boolean): { 
   return { labels, series: names.map((key) => ({ key, data: rows.map((r) => { const x = r.find((y) => y.key === key); return x && !x.missing ? x.value : null; }) })) };
 }
 
-const LINE_COLORS = ['#c62828', '#2e7d32', '#1565c0', '#ef6c00'];
+const LINE_COLORS = ['#257de0', '#c2410c', '#00806b']; // L1-L3; checked for colour-blind separation and 3:1 on white
 
 /** Glue (Chart.js): one line per column of a history read that `pick` selects, against Bangkok time. */
 export function drawProfileChart(canvas: HTMLCanvasElement, p: ProfileData, pick: (c: ProfileColumn) => boolean, yTitle: string): void {
@@ -26,11 +26,16 @@ export function drawProfileChart(canvas: HTMLCanvasElement, p: ProfileData, pick
     data: {
       labels: p.rows.map((r) => (r[0] == null ? '—' : bangkokIso(r[0]).slice(5, 16).replace('T', ' '))),
       datasets: cols.map(({ c, i }, n) => ({
-        label: `${c.key} (${c.unit})`, data: p.rows.map((r) => r[i + 1]), spanGaps: false, pointRadius: 0, borderWidth: 1.5,
+        label: `${c.key} (${c.unit})`, data: p.rows.map((r) => r[i + 1]), spanGaps: false, pointRadius: 0, borderWidth: 2,
         borderColor: LINE_COLORS[n % LINE_COLORS.length], backgroundColor: LINE_COLORS[n % LINE_COLORS.length],
       })),
     },
-    options: { animation: false, maintainAspectRatio: false, scales: { y: { title: { display: true, text: yTitle } } } },
+    options: {
+      animation: false, maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false }, // a finger anywhere on the plot reads that moment
+      plugins: { legend: { display: cols.length > 1 } }, // the line above the chart already names a single one
+      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 4, maxRotation: 0 } }, y: { title: { display: true, text: yTitle } } },
+    },
   });
 }
 

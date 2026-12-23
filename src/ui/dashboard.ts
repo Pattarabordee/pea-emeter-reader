@@ -1,17 +1,18 @@
 import type { Reading } from '../profiles/templates';
+import { icon, type IconName } from './icons';
 
 // FusionSolar-style live view: a circular voltage gauge (colour by status) with active power + PF in the centre,
 // then KPI tiles. Replaces the plain table on the Live screen; the profile screens keep renderReadings. Pure DOM.
 
 // Voltage (shown in the gauge) and power factor (shown under it) are not tiles.
-const TILES: { key: string; label: string; icon: string }[] = [
-  { key: 'current', label: 'กระแส', icon: '🔀' },
-  { key: 'apparentPower', label: 'กำลังปรากฏ', icon: '🟰' },
-  { key: 'voltageL1', label: 'แรงดัน L1', icon: '🔌' },
-  { key: 'voltageL2', label: 'แรงดัน L2', icon: '🔌' },
-  { key: 'voltageL3', label: 'แรงดัน L3', icon: '🔌' },
-  { key: 'currentL2', label: 'กระแส L2', icon: '🔀' },
-  { key: 'currentL3', label: 'กระแส L3', icon: '🔀' },
+const TILES: { key: string; label: string; icon: IconName }[] = [
+  { key: 'current', label: 'กระแส', icon: 'current' },
+  { key: 'apparentPower', label: 'กำลังปรากฏ', icon: 'power' },
+  { key: 'voltageL1', label: 'แรงดัน L1', icon: 'voltage' },
+  { key: 'voltageL2', label: 'แรงดัน L2', icon: 'voltage' },
+  { key: 'voltageL3', label: 'แรงดัน L3', icon: 'voltage' },
+  { key: 'currentL2', label: 'กระแส L2', icon: 'current' },
+  { key: 'currentL3', label: 'กระแส L3', icon: 'current' },
 ];
 
 const fmtNum = (v: number): string => { const a = Math.abs(v); return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2); };
@@ -67,9 +68,9 @@ function gauge(v: number | null): { wrap: HTMLElement; status?: { c: string; t: 
 
 const div = (cls: string, text = ''): HTMLElement => { const d = document.createElement('div'); d.className = cls; if (text) d.textContent = text; return d; };
 
-const tile = (icon: string, label: string, v: string, u: string): HTMLElement => {
+const tile = (name: IconName, label: string, v: string, u: string): HTMLElement => {
   const d = div('kpi');
-  d.append(div('ic', icon), div('lb', label));
+  d.append(icon(name), div('lb', label));
   const val = div('val', v);
   if (u) { const us = document.createElement('span'); us.className = 'u'; us.textContent = ' ' + u; val.append(us); }
   d.append(val);
@@ -90,7 +91,7 @@ export function renderDashboard(el: HTMLElement, readings: Reading[]): void {
   const bu = document.createElement('span'); bu.className = 'u'; bu.textContent = ' V'; big.append(bu);
   center.append(big);
   if (g.status) { const st = div('st', g.status.t); st.style.color = g.status.c; center.append(st); }
-  const pw = powerText(by); if (pw) center.append(div('sub', '⚡ ' + pw));
+  const pw = powerText(by); if (pw) center.append(div('sub', 'กำลังไฟ ' + pw));
   const pf = read(by.get('powerFactor')); if (pf !== null) center.append(div('sub', 'cos φ ' + fmtNum(pf)));
   g.wrap.append(center);
   hero.append(g.wrap);

@@ -4,6 +4,7 @@ import { mountLive, shared } from './live';
 import { mountProfiles } from './profiles';
 import { mountHistory } from './history';
 import { mountMap } from './map';
+import { icon, type IconName } from './icons';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -59,29 +60,33 @@ export function mountApp(root: HTMLElement): void {
   bench.href = 'bench.html'; // relative, so it follows the Pages base path
   const benchP = el('p');
   benchP.append(bench);
-  live.append(adv, benchP);
+  live.append(adv, benchP, el('p', 'status', 'Icons by IconSaga · iconsaga.com'));
 
   // Billing/Load/PQ click the profile tab buttons mountProfiles renders (first div of the section), in that order.
   const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('div > button');
-  const tabs: { icon: string; label: string; title: string; sec: HTMLElement; profileTab?: number }[] = [
-    { icon: '⚡', label: 'สด', title: 'อ่านค่าสด', sec: live },
-    { icon: '🗺️', label: 'แผนที่', title: 'แผนที่มิเตอร์', sec: mapSec },
-    { icon: '📊', label: 'ย้อนหลัง', title: 'ย้อนหลัง / ไฟล์ SAP', sec: hist },
-    { icon: '🧾', label: 'บิล', title: 'Billing profile', sec: stored, profileTab: 0 },
-    { icon: '📈', label: 'โหลด', title: 'Load profile', sec: stored, profileTab: 1 },
-    { icon: '⚠️', label: 'PQ', title: 'Power Quality event', sec: stored, profileTab: 2 },
+  const tabs: { icon: IconName; label: string; title: string; sec: HTMLElement; profileTab?: number }[] = [
+    { icon: 'live', label: 'สด', title: 'อ่านค่าสด', sec: live },
+    { icon: 'map', label: 'แผนที่', title: 'แผนที่มิเตอร์', sec: mapSec },
+    { icon: 'history', label: 'ย้อนหลัง', title: 'ย้อนหลัง / ไฟล์ SAP', sec: hist },
+    { icon: 'bill', label: 'บิล', title: 'Billing profile', sec: stored, profileTab: 0 },
+    { icon: 'load', label: 'โหลด', title: 'Load profile', sec: stored, profileTab: 1 },
+    { icon: 'alert', label: 'PQ', title: 'Power Quality event', sec: stored, profileTab: 2 },
   ];
   const selectTab = (i: number): void => {
     const t = tabs[i];
     show(t.sec);
-    buttons.forEach((b, j) => b.classList.toggle('active', tabs[j].sec === t.sec && tabs[j].profileTab === t.profileTab));
+    buttons.forEach((b, j) => {
+      const on = tabs[j].sec === t.sec && tabs[j].profileTab === t.profileTab;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
     sub.textContent = t.title;
     if (t.sec === mapSec) showMap();
     if (t.profileTab != null) profileBtns()[t.profileTab]?.click();
   };
   const buttons = tabs.map((t, i) => {
     const b = el('button');
-    b.append(el('span', 'ic', t.icon), el('span', 'lb', t.label));
+    b.append(icon(t.icon), el('span', 'lb', t.label));
     b.addEventListener('click', () => selectTab(i));
     nav.append(b);
     return b;
