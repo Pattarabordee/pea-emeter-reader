@@ -98,9 +98,10 @@ export async function readLive(client: DlmsClient, type: 1 | 3): Promise<Reading
       out.push(await read(alt && l1.has(s.key) ? alt : s.obis));
     } catch (e) {
       let err = e as Error;
+      if (client.lost) throw err; // reconnecting failed: the other registers would fail the same way
       // only a refusal by the meter is retried; a timeout or a lost link is not
       if (alt && !l1.has(s.key) && /data-access-result/.test(err.message)) {
-        try { out.push(await read(alt)); l1.add(s.key); continue; } catch (e2) { err = e2 as Error; }
+        try { out.push(await read(alt)); l1.add(s.key); continue; } catch (e2) { err = e2 as Error; if (client.lost) throw err; }
       }
       out.push({ key: s.key, obis: s.obis, scaler: s.scaler, unit: s.unit, raw: null, value: null, missing: true, error: err.message });
     }

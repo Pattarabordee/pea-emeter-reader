@@ -35,8 +35,8 @@ describe('read24hVoltage', () => {
     expect(r.rows).toHaveLength(96);
     expect(r.rows[0].map((x) => x.key)).toEqual(['clock', 'voltageL1Avg']);
     expect(r.rows[0][1].raw).toBe(23105);
-    const sel = calls.find((c) => c.access)!.access as { fromEntry: number; toEntry: number };
-    expect([sel.fromEntry, sel.toEntry]).toEqual([105, 200]);
+    const asked = calls.flatMap((c) => (c.access ? [c.access as { fromEntry: number; toEntry: number }] : []));
+    expect([asked[0].fromEntry, asked.at(-1)!.toEntry]).toEqual([105, 200]);
   });
 
   it('falls back to 900 when capture_period cannot be read', async () => {
@@ -50,8 +50,8 @@ describe('read24hVoltage', () => {
     const { client, calls } = fake({ entries: 200, period: { t: 'u32', v: bad } as DlmsData });
     const r = await read24hVoltage(client, 1);
     expect(r.periodSec).toBe(900);
-    const sel = calls.find((c) => c.access)!.access as { fromEntry: number; toEntry: number };
-    expect([sel.fromEntry, sel.toEntry]).toEqual([105, 200]);
+    const asked = calls.flatMap((c) => (c.access ? [c.access as { fromEntry: number; toEntry: number }] : []));
+    expect([asked[0].fromEntry, asked.at(-1)!.toEntry]).toEqual([105, 200]);
   });
 
   it('returns no rows and no range GET when the profile is empty', async () => {

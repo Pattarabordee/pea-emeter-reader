@@ -13,7 +13,7 @@ describe('renderDashboard', () => {
     expect(el.querySelector('.gauge-center .big')?.textContent).toBe('230 V');
     expect(el.querySelector('.gauge-center .st')?.textContent).toBe('ปกติ');
     const subs = [...el.querySelectorAll('.gauge-center .sub')].map((s) => s.textContent);
-    expect(subs).toEqual(['⚡ 2.00 kW', 'cos φ 0.98']);
+    expect(subs).toEqual(['กำลังไฟ 2.00 kW', 'cos φ 0.98']);
     expect([...el.querySelectorAll('.kpi .lb')].map((x) => x.textContent)).toEqual(['กระแส', 'กำลังปรากฏ']);
     expect([...el.querySelectorAll('.kpi .val')][1]?.textContent).toBe('2.10 kVA'); // VA over 1000 -> kVA
   });
@@ -27,7 +27,7 @@ describe('renderDashboard', () => {
     renderDashboard(el, [r('voltage', null, 'V', true), r('powerImport', null, 'W', true), r('powerExport', 500, 'W')]);
     expect(el.querySelector('.gauge-center .big')?.textContent).toBe('— V');
     expect(el.querySelector('.gauge-center .st')).toBeNull();
-    expect(el.querySelector('.gauge-center .sub')?.textContent).toBe('⚡ 0.50 kW');
+    expect(el.querySelector('.gauge-center .sub')?.textContent).toBe('กำลังไฟ 0.50 kW');
   });
 
   it('renders the three phase-voltage tiles for a type-3 meter', () => {

@@ -8,7 +8,7 @@ import { deleteRead, listReads, saveRead, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
 import { shared } from './live';
 
-const STALL_MS = 90_000; // no new rows for this long = the meter stopped answering
+const STALL_MS = 150_000; // no new rows for this long = the meter stopped answering, also after the client's own reconnects
 const EVENTS_PER_DAY = 60; // generous; the newest N entries are read, so a quiet meter just returns fewer
 const MAX_EVENTS = 2000;
 const MAX_TABLE = 500; // rows drawn on screen; the CSV always has every row
@@ -35,6 +35,7 @@ export function mountHistory(root: HTMLElement): void {
   const evBtn = btn('log แรงดันตก', () => void run('event'));
   const loadBtn = btn('กราฟแรงดัน + ไฟล์ SAP', () => void run('load'));
   const allBtn = btn('เก็บครบทุกชุด', () => void run('all'));
+  allBtn.className = 'primary';
   const stateSel = h('select');
   for (const [k, t] of Object.entries(LEAK_STATES)) stateSel.append(Object.assign(h('option', t), { value: k }));
   const leakBtn = btn('วัดไฟรั่ว', () => void run('leak'));
@@ -83,7 +84,9 @@ export function mountHistory(root: HTMLElement): void {
     const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
     for (const b of buttons) b.disabled = true;
     // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
-    for (let i = 0; shared.busy && i < 300; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
+    shared.waiting = true;
+    for (let i = 0; shared.busy && i < 2100; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
+    shared.waiting = false;
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
       status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน';
@@ -91,7 +94,7 @@ export function mountHistory(root: HTMLElement): void {
       return;
     }
     shared.busy = true;
-    let last = Date.now(), stall: ReturnType<typeof setInterval> | undefined, stopped = false;
+    let last = Date.now(), stall: ReturnType<typeof setInterval> | undefined, stopped = false, failed = 0;
     let rec: SavedRead | undefined, saving: Promise<void> = Promise.resolve(), kept = 0;
     // Saved after every chunk under one id, so a closed page or a dead phone loses at most the last chunk.
     const save = (p: ProfileData, error?: string): Promise<void> => {
@@ -108,6 +111,12 @@ export function mountHistory(root: HTMLElement): void {
       rec = undefined;
       await refreshList();
     };
+    // Collecting everything: one set that is refused, laid out oddly or never answered doesn't stop the others (the
+    // client reconnects for the next one). Two sets in a row lost to the link = the meter is out of reach.
+    const carryOn = (error: string) => {
+      const refusal = /data-access-result|^profile: /.test(error);
+      if (what !== 'all' || stopped || shared.client !== c || (!refusal && ++failed > 1)) throw new Error(error);
+    };
     const profile = async (kind: 'event' | 'load' | 'billing' | 'log', max: number | null, obis = '') => {
       if (stopped) throw new Error('stopped'); // the watchdog gave up on this run: don't start another set
       const name = kind === 'log' ? `log ${obis}` : KIND[kind], start = Date.now();
@@ -122,14 +131,18 @@ export function mountHistory(root: HTMLElement): void {
       });
       if (stopped) return p;
       await finish(p);
-      if (p.error && !(what === 'all' && /data-access-result|^profile: /.test(p.error))) throw new Error(p.error); // a set the meter refuses, or lays out oddly, doesn't stop the others
+      if (p.error) carryOn(p.error); else failed = 0;
       return p;
     };
-    const lock = await navigator.wakeLock?.request('screen').catch(() => undefined); // a long read dies when the phone sleeps
+    // A long read dies when the phone sleeps; the browser drops the lock whenever the page is hidden, so ask again.
+    let lock: WakeLockSentinel | undefined;
+    const keepAwake = async () => { if (!document.hidden) lock = await navigator.wakeLock?.request('screen').catch(() => undefined); };
+    document.addEventListener('visibilitychange', keepAwake);
+    await keepAwake();
     try {
       status.textContent = 'กำลังเตรียมอ่าน…';
       const watchdog = new Promise<never>((_, rej) => {
-        stall = setInterval(() => { if (Date.now() - last > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
+        stall = setInterval(() => { if (Date.now() - Math.max(last, c.lastRx ?? 0) > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
       });
       const work = (async (): Promise<string> => {
         const live = async (samples: number, note?: string) => {
@@ -142,15 +155,18 @@ export function mountHistory(root: HTMLElement): void {
           return `${{ ok: '✅ ไม่พบสัญญาณ', suspect: '⚠️ น่าสงสัย', unknown: '❔ สรุปไม่ได้' }[r.level]} (${LEAK_STATES[state]}): ${r.text}`;
         }
         const refused: string[] = [];
-        const add = async (...a: Parameters<typeof profile>) => { const p = await profile(...a); if (p.error) refused.push(kindName(p)); };
-        if (what === 'all') { await live(1); await add('billing', null); }
+        const add = async (...a: Parameters<typeof profile>) => { const p = await profile(...a); if (p.error) refused.push(kindName(p) + (p.rows.length ? ' (ได้บางส่วน)' : '')); };
+        if (what === 'all') {
+          await live(1).catch((e) => { carryOn((e as Error).message); refused.push(KIND.live); });
+          await add('billing', null);
+        }
         if (what !== 'load') await add('event', what === 'all' || !n ? null : Math.min(MAX_EVENTS, n * EVENTS_PER_DAY));
         if (what !== 'event') await add('load', what === 'all' || !n ? null : n * (await loadRowsPerDay(c)));
         if (what === 'all' && !stopped) { // last: some meters stop answering on the object list, and by now the rest is saved
           last = Date.now();
           status.textContent = 'กำลังค้นหา log อื่นในมิเตอร์…';
           const known = new Set<string>(Object.values(PROFILES).map((p) => p.obis));
-          const objects = await getObjectList(c).catch((e) => { if (!/data-access-result/.test((e as Error).message)) throw e; refused.push('รายการ log อื่น'); return []; });
+          const objects = await getObjectList(c).catch((e) => { carryOn((e as Error).message); refused.push('รายการ log อื่น'); return []; });
           for (const o of objects) if (o.classId === 7 && !known.has(o.obis)) await add('log', null, o.obis);
         }
         const secs = Math.round((Date.now() - t0) / 1000);
@@ -163,9 +179,11 @@ export function mountHistory(root: HTMLElement): void {
       await saving.catch(() => {});
       await refreshList().catch(() => {});
       const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept} ชุด` : ''}`;
-      try { await shared.end?.(msg); } finally { status.textContent = msg; }
+      try { if (shared.client === c) await shared.end?.(msg); } // after Stop, a newer session is not ours to end
+      finally { status.textContent = msg; }
     } finally {
       clearInterval(stall);
+      document.removeEventListener('visibilitychange', keepAwake);
       void lock?.release().catch(() => {});
       shared.busy = false;
       for (const b of buttons) b.disabled = false;

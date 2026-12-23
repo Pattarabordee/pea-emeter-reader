@@ -1,7 +1,7 @@
 /* FusionSolar-inspired: teal header, light-grey page, white rounded cards, bottom icon nav. Light theme only
    (field use, and some meter data is hard to read on dark). */
 :root {
-  --bg: #eef1f4; --card: #fff; --ink: #1a1f26; --mute: #667085; --line: #e6e9ee;
+  --bg: #eef1f4; --card: #fff; --ink: #1a1f26; --mute: #56606f; --line: #e6e9ee;
   --accent: #12a594; --accent-dark: #0e7d70; --ok: #12b76a; --warn: #d92d20;
   --radius: 14px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
 }
@@ -42,6 +42,10 @@ button, select, input {
   font-size: 1rem; font-family: inherit; padding: .62rem .8rem; border-radius: 10px;
   border: 1px solid var(--line); background: var(--card); color: var(--ink);
 }
+button, select { min-height: 48px; }
+:focus-visible { outline: 3px solid var(--accent-dark); outline-offset: 2px; }
+button.primary { background: var(--accent-dark); border-color: var(--accent-dark); color: #fff; width: 100%; }
+button.primary:hover:not(:disabled) { background: #0a6358; }
 button { cursor: pointer; font-weight: 600; color: var(--accent-dark); border-color: #cfe8e4; transition: background .12s; }
 button:hover { background: #f3fbfa; }
 button:disabled { color: var(--mute); border-color: var(--line); background: #f6f7f9; cursor: default; }
@@ -87,7 +91,7 @@ tr.warn td { font-weight: 600; background: #fff6f5; }
 .gauge-center .sub { font-size: .8rem; color: var(--mute); margin-top: .25rem; }
 .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: .6rem; }
 .kpi { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: .8rem; }
-.kpi .ic { font-size: 1.2rem; line-height: 1; }
+.kpi .ic { width: 1.5rem; height: 1.5rem; color: var(--accent-dark); }
 .kpi .lb { color: var(--mute); font-size: .78rem; margin: .35rem 0 .15rem; }
 .kpi .val { font-size: 1.35rem; font-weight: 700; color: var(--ink); }
 .kpi .val .u { font-size: .82rem; font-weight: 500; color: var(--mute); }
@@ -106,10 +110,9 @@ tr.warn td { font-weight: 600; background: #fff6f5; }
   color: var(--mute); font-weight: 500;
 }
 .tabbar button:hover { background: none; }
-.tabbar .ic { font-size: 1.25rem; line-height: 1; }
-.tabbar .lb { font-size: .62rem; letter-spacing: .1px; }
-.tabbar button.active { color: var(--accent); }
-.tabbar button.active .ic { transform: translateY(-1px); }
+.tabbar .ic { width: 1.5rem; height: 1.5rem; }
+.tabbar .lb { font-size: .75rem; }
+.tabbar button.active { color: var(--accent-dark); font-weight: 700; }
 
 /* advanced/debug tucked in a disclosure */
 details.adv { margin-top: 1.2rem; border-top: 1px dashed var(--line); padding-top: .6rem; }

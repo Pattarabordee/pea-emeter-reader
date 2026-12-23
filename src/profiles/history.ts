@@ -28,14 +28,15 @@ export async function scalerUnitOf(client: DlmsClient, classId: number, obis: st
     const [s, u] = d.v;
     if (!('v' in s) || typeof s.v !== 'number' || u.t !== 'enum') return null;
     return { scaler: s.v, unit: UNITS[u.v] ?? '' };
-  } catch {
+  } catch (e) {
+    if (client.lost) throw e; // a dead link is not "no scaler"
     return null;
   }
 }
 
 /** Rows per day of the load profile (capture period; 15 min when unreadable). */
 export async function loadRowsPerDay(client: DlmsClient): Promise<number> {
-  const period = await getCapturePeriod(client, PROFILES.load.obis).catch(() => 900);
+  const period = await getCapturePeriod(client, PROFILES.load.obis).catch((e) => { if (client.lost) throw e; return 900; });
   return Math.ceil(86400 / (Number.isFinite(period) && period > 0 ? period : 900));
 }
 
@@ -48,7 +49,7 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
   const { obis, template } = kind === 'log' ? { obis: logObis, template: (): ColumnSpec[] => [] } : PROFILES[kind];
   const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [] };
   try {
-    out.periodSec = await getCapturePeriod(client, obis).catch(() => 0);
+    out.periodSec = await getCapturePeriod(client, obis).catch((e) => { if (client.lost) throw e; return 0; });
     const objects = await getCaptureObjects(client, obis);
     const cols: ColumnSpec[] = verifyCapture(template(type), objects).columns;
     for (const [i, c] of cols.entries()) {

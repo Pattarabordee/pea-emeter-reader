@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { installSimMeter, type SimOptions } from '../ble/simMeter';
+import type { SavedRead } from '../store/db';
+import { profileCsv } from '../export/profileFiles';
+
+vi.mock('./chart', () => ({ drawProfileChart: vi.fn() }));
+vi.mock('./dashboard', () => ({ renderDashboard: (el: HTMLElement, r: { key: string; value: number | null }[]) => { el.textContent = JSON.stringify(r.map((x) => [x.key, x.value])); } }));
+
+const PASSWORD = 'mock-pass';
+const LOAD = '1.0.99.1.0.255';
+
+/** A whole visit through the real screens, transport and DLMS client: pick by PEA number, Connect, then press a button. */
+async function visit(o: Partial<SimOptions> = {}, typed = PASSWORD) {
+  const log = installSimMeter({ name: 'GK009900000001', password: PASSWORD, ...o });
+  const { mountLive, shared } = await import('./live');
+  const { mountHistory } = await import('./history');
+  const db = await import('../store/db');
+  const live = document.createElement('div'), hist = document.createElement('div');
+  mountLive(live); mountHistory(hist);
+  await vi.advanceTimersByTimeAsync(100);
+  shared.pick!('00:99:00:00:00:01', '9900000001', '1');
+  await vi.advanceTimersByTimeAsync(100);
+  const press = (root: HTMLElement, t: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === t)!.click();
+  const text = (root: HTMLElement) => root.querySelector('.status')!.textContent!;
+  const until = async (ok: () => boolean, maxSec: number) => {
+    for (let s = 0; s < maxSec * 2 && !ok(); s++) await vi.advanceTimersByTimeAsync(500);
+  };
+  live.querySelector<HTMLInputElement>('input[type=password]')!.value = typed;
+  press(live, 'Connect');
+  await until(() => /อัปเดต|Error|ปฏิเสธ|ไม่ตอบหลัง|หลุดและ/.test(text(live)), 120);
+  const read = async (button: string): Promise<SavedRead[]> => {
+    press(hist, button);
+    await vi.advanceTimersByTimeAsync(300);
+    await until(() => /^เสร็จ|ไม่สำเร็จ|✅|⚠️|❔/.test(text(hist)), 1200);
+    let saved: SavedRead[] | undefined;
+    void db.listReads().then((r) => { saved = r; });
+    await until(() => !!saved, 10);
+    return saved!;
+  };
+  return { log, live, hist, text, read, press };
+}
+const sets = (r: SavedRead[]) => r.map((x) => [x.profile.kind, x.profile.rows.length, x.profile.error]);
+const ALL = [['log', 5, undefined], ['load', 300, undefined], ['event', 40, undefined], ['billing', 6, undefined], ['live', 1, undefined]];
+const without = (kind: string) => ALL.filter(([k]) => k !== kind);
+
+beforeEach(() => { vi.resetModules(); globalThis.indexedDB = new IDBFactory(); vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
+  it('finds it by PEA number at the first press, reads every set, and only ever asks (AARQ and GET)', async () => {
+    const v = await visit();
+    expect(v.text(v.live)).toContain('อัปเดต');
+    expect(v.live.textContent).toContain('["voltage",229.5]');
+    expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(ALL);
+    expect(v.text(v.hist)).toMatch(/^เสร็จ บันทึกแล้ว 5 ชุด/);
+    expect(v.log.requests).toHaveLength(1);
+    expect(v.log.tags).toEqual(new Set([0x60, 0xc0]));
+  });
+
+  it('gets through failed first connects', async () => {
+    const v = await visit({ failConnects: 2 });
+    expect(v.text(v.live)).toContain('อัปเดต');
+  });
+
+  it('reads everything although answers go missing, arrive twice, arrive damaged and the link drops', async () => {
+    const v = await visit({ fault: (n) => (n % 23 === 0 ? 'drop' : n % 17 === 0 ? 'cut' : n % 11 === 0 ? 'silent' : n % 7 === 0 ? 'twice' : undefined) });
+    expect(v.text(v.live)).toContain('อัปเดต');
+    const saved = await v.read('เก็บครบทุกชุด');
+    expect(sets(saved)).toEqual(ALL);
+    const load = saved.find((r) => r.profile.kind === 'load')!.profile;
+    expect(load.rows.every((r, i, a) => !i || r[0]! - a[i - 1][0]! === 900_000)).toBe(true); // no row lost or doubled
+    expect(v.log.connects).toBeGreaterThan(1);
+  });
+
+  it('a meter that goes silent with the link up is reconnected and asked again', async () => {
+    let stuck = true;
+    const v = await visit({ fault: (_, obis, attr) => {
+      if (obis !== LOAD || attr !== 3 || !stuck) return undefined;
+      stuck = false;
+      return 'hang';
+    } });
+    expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(ALL);
+    expect(v.log.connects).toBe(2);
+  });
+
+  it('a slow meter, or one that caps the rows per answer, is not taken for a dead one', async () => {
+    const v = await visit({ replyMs: 2500, maxRows: 10, rows: { '1.0.98.1.0.255': 6, '0.0.99.98.0.255': 40, [LOAD]: 60, '0.0.99.98.1.255': 5 } });
+    expect(sets(await v.read('เก็บครบทุกชุด')).map(([, n]) => n)).toEqual([5, 60, 40, 6, 1]);
+    expect(v.log.connects).toBe(1);
+  });
+
+  it('shows the meter clock as Thai time', async () => {
+    const v = await visit();
+    const [r] = await v.read('กราฟแรงดัน + ไฟล์ SAP');
+    expect(profileCsv(r.profile).split('\r\n')[1]).toMatch(/^2026-01-01 00:15:00,/);
+  });
+
+  it('checks for leakage over the same link', async () => {
+    const v = await visit();
+    const [r] = await v.read('วัดไฟรั่ว');
+    expect(r.profile).toMatchObject({ kind: 'live', rows: { length: 3 } });
+    expect(v.text(v.hist)).toContain('❔'); // this meter refuses the neutral register: no verdict, not "fine"
+  });
+
+  it('keeps the rows read before the meter went out of reach in the middle of the load profile', async () => {
+    let asked = 0;
+    const v = await visit({ fault: (_, obis, attr) => (obis === LOAD && attr === 2 && ++asked > 4 ? 'drop' : undefined) });
+    expect(sets(await v.read('กราฟแรงดัน + ไฟล์ SAP'))).toEqual([['load', 100, expect.any(String)]]);
+  });
+
+  it('Stop during the connect leaves nothing running', async () => {
+    const v = await visit({ failConnects: 1 });
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(1000);
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(20_000);
+    expect(v.text(v.live)).toBe('Disconnected');
+  });
+
+  it('Stop in the middle of a live read, then Connect: the old read leaves the new session alone', async () => {
+    let hang = true;
+    const v = await visit({ fault: (n) => (hang && n > 20 ? 'hang' : undefined) });
+    await vi.advanceTimersByTimeAsync(5000); // the poll is now stuck on a meter that went silent
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(0);
+    hang = false;
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(90_000);
+    expect(v.text(v.live)).toContain('อัปเดต');
+    expect(v.log.connects).toBe(2);
+  });
+
+  it('Stop while history is reconnecting, then Connect: the old read does not end the new session', async () => {
+    let hang = true;
+    const v = await visit({ fault: (_, obis) => (hang && obis === LOAD ? 'hang' : undefined) });
+    v.press(v.hist, 'กราฟแรงดัน + ไฟล์ SAP'); await vi.advanceTimersByTimeAsync(21_200);
+    v.press(v.live, 'Stop / Disconnect'); hang = false;
+    await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(30_000);
+    expect(v.text(v.live)).toContain('อัปเดต');
+  });
+
+  it('a live register that always hangs does not lock the history out', async () => {
+    const v = await visit({ fault: (n, obis) => (n > 20 && obis === '1.0.13.7.0.255' ? 'hang' : undefined) });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sets(await v.read('กราฟแรงดัน + ไฟล์ SAP'))).toEqual([['load', 300, undefined]]);
+  });
+
+  it('a set the meter never answers costs only that set', async () => {
+    const v = await visit({ fault: (_, obis) => (obis === '1.0.98.1.0.255' ? 'drop' : undefined) });
+    expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(without('billing'));
+    expect(v.text(v.hist)).toContain('อ่านไม่ได้: Billing');
+  });
+
+  it('a meter that hangs on the object list still ends as done, with every other set saved', async () => {
+    const v = await visit({ fault: (_, obis) => (obis === '0.0.40.0.0.255' ? 'hang' : undefined) });
+    expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(without('log'));
+    expect(v.text(v.hist)).toMatch(/^เสร็จ.*รายการ log อื่น/);
+  });
+
+  it('gives up, keeping the sets read, when the meter is out of reach for good', async () => {
+    let gone = false;
+    const v = await visit({ fault: (_, obis, attr) => { if (obis === LOAD && attr === 2) gone = true; return gone ? 'drop' : undefined; } });
+    expect((await v.read('เก็บครบทุกชุด')).map((r) => r.profile.kind)).toEqual(['event', 'billing', 'live']);
+    expect(v.text(v.hist)).toContain('ไม่สำเร็จ');
+  });
+
+  it.each([[false, 'รหัสผ่านอาจไม่ถูก'], [true, 'ไม่ตอบหลังส่งรหัสผ่าน']])('sends a wrong password once and says so (meter hangs up: %s)', async (hangUpOnPassword, says) => {
+    const v = await visit({ hangUpOnPassword }, 'mock-wrong');
+    expect(v.text(v.live)).toContain(says);
+    expect(v.log.aarqs).toBe(1);
+  });
+});

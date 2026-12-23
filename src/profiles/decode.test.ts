@@ -55,7 +55,7 @@ describe('decodeRow', () => {
   it('12-byte octet clock is parsed', () => {
     const oct = new Uint8Array([0x07, 0xea, 10, 1, 4, 0, 0, 0, 0, 0x80, 0x00, 0]);
     const r = decodeRow([{ t: 'octet', v: oct }], billingTemplate(1));
-    expect(r[0]).toMatchObject({ missing: false, value: T.getTime() });
+    expect(r[0]).toMatchObject({ missing: false, value: T.getTime() - 7 * 3_600_000 }); // a Thai wall clock
   });
   it('Type 3 row decodes L2/L3 and keeps alarms aligned', () => {
     const row3: DlmsData[] = [...row1.slice(0, 7), { t: 'u16', v: 23001 }, { t: 'u16', v: 23002 }, { t: 'u16', v: 23003 }, u32(7), u32(8)];

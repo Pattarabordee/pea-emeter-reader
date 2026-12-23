@@ -9,7 +9,8 @@ import { readPicked } from './readFile';
 import { renderDashboard } from './dashboard';
 
 const TIMEOUT_MS = 10_000;
-export const READ_TIMEOUT_MS = 30_000; // whole readLive batch (6-15 sequential GETs over 20-byte BLE chunks); field test tunes it
+export const READ_TIMEOUT_MS = 200_000; // whole readLive batch, with room for the client's own reconnects
+const OPEN_TIMEOUT_MS = 100_000; // SNRM + AARQ, with the same room
 const INTERVAL_MS = 2_000;
 
 /** Pure: value+unit, OBIS and raw per row. A missing reading shows "—", never 0. */
@@ -43,9 +44,9 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElemen
   return e;
 };
 
-/** The one connected link, shared with the stored-data screens. `busy` serialises GETs: the Live poll skips a tick while a profile read runs. */
+/** The one connected link, shared with the stored-data screens. `busy` serialises GETs: the Live poll skips a tick while a profile read runs, or is `waiting` to. */
 export const shared: {
-  client?: DlmsClient; meter?: MeterEntry; busy: boolean; end?: (msg: string) => Promise<void>;
+  client?: DlmsClient; meter?: MeterEntry; busy: boolean; waiting?: boolean; end?: (msg: string) => Promise<void>;
   pick?: (mac: string, label: string, phase?: string) => boolean; // select a meter by MAC (from the map), adding it when it isn't in the imported list
 } = { busy: false };
 
@@ -110,18 +111,25 @@ export function mountLive(root: HTMLElement): void {
     } catch (e) { status.textContent = `Import failed: ${(e as Error).message}`; }
   };
 
-  const why = (e: unknown) => ((e as Error).message === 'link lost'
+  const why = (e: unknown) => (/^AARE missing/.test((e as Error).message)
+    ? `มิเตอร์ไม่ตอบหลังส่งรหัสผ่าน: เข้าใกล้มิเตอร์และตรวจรหัสให้แน่ใจ แล้วกด Connect อีกครั้งเดียว (${(e as Error).message})`
+    : /^AARE rejected/.test((e as Error).message)
+    ? `มิเตอร์ปฏิเสธ รหัสผ่านอาจไม่ถูก: ตรวจรหัสก่อน อย่าลองซ้ำหลายครั้ง (${(e as Error).message})`
+    : (e as Error).message === 'link lost'
     ? 'Bluetooth หลุดและต่อใหม่ไม่ได้: เข้าใกล้มิเตอร์แล้วกด Connect ใหม่' : `Error: ${(e as Error).message}`);
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: { transport: BleTransport; client: DlmsClient } | undefined;
 
+  let attempt = 0; // Stop during a connect makes that connect stale
   const end = async (msg: string) => {
+    attempt++;
     clearInterval(timer);
     timer = undefined;
     const s = session;
     session = undefined;
     shared.client = undefined; shared.meter = undefined;
     if (s) {
+      s.client.closed = true;
       try { await withTimeout(s.client.release(), 'release'); } catch { /* link may already be gone */ }
       s.transport.disconnect();
     }
@@ -152,15 +160,17 @@ export function mountLive(root: HTMLElement): void {
     pw.value = pw.value.trim(); // a pasted password often carries a trailing space or newline
     if (!pw.value) { pw.hidden = false; status.textContent = 'ใส่รหัสผ่านมิเตอร์ก่อน'; return; }
     connect.disabled = true; stop.disabled = false;
+    const mine = ++attempt;
     status.textContent = 'กำลังเชื่อมต่อ… เลือกมิเตอร์ในหน้าต่าง Bluetooth';
     try {
       const names = listed && !offList.checked && !noFilter.has(listed.mac)
         ? [...new Set([listed.name, serials.get(listed.mac)].filter((s): s is string => !!s))] : [];
-      const { transport, name, reopen } = await connectMeter(undefined, names).catch((e) => { // first await after the click keeps the user gesture
+      const { transport, name, reopen } = await connectMeter(undefined, names, () => mine !== attempt).catch((e) => { // first await after the click keeps the user gesture
         if (!names.length || (e as Error).name !== 'NotFoundError') throw e;
         noFilter.add(listed!.mac);
         throw new Error(`ไม่ได้เลือก ${names.join(' / ')}: ถ้ารายการว่าง กด Connect อีกครั้งเพื่อแสดงมิเตอร์ทั้งหมด`);
       });
+      if (mine !== attempt) { transport.disconnect(); return; }
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
       const m: MeterEntry = listed && !offList.checked ? listed
         : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: pw.value, type: Number(typeSel.value) as 1 | 3, descriptor: 'นอกรายชื่อ (สแกน)' };
@@ -178,25 +188,31 @@ export function mountLive(root: HTMLElement): void {
         },
       });
       session = { transport, client };
-      await withTimeout(client.associate(), 'associate');
+      await withTimeout(client.open(), 'associate', OPEN_TIMEOUT_MS);
+      if (mine !== attempt) return;
       shared.client = client; shared.meter = m;
       if (m.mac) await setPassword(m.mac, pw.value); // only a password that worked is persisted; off-list has no stable key
       await setPassword(COMMON, pw.value);
       pw.hidden = true; // it worked: nothing to retype (an earlier failed try may have shown the box)
       const tick = async () => {
-        if (shared.busy || !session) return;
+        if (shared.busy || shared.waiting || session?.client !== client) return;
         shared.busy = true;
         try {
-          renderDashboard(out, await withTimeout(readLive(client, m.type), 'read', READ_TIMEOUT_MS));
+          const values = await withTimeout(readLive(client, m.type), 'read', READ_TIMEOUT_MS);
+          if (session?.client !== client) return;
+          renderDashboard(out, values);
           status.textContent = `${m.name} · อัปเดต ${new Date().toLocaleTimeString()}`;
         } catch (e) {
+          if (session?.client !== client) return; // stopped meanwhile: a newer session is not ours to end
+          // A register that hangs must not lock a waiting History out: its first GET reconnects.
+          if (shared.waiting && client.lost && !/no response in/.test((e as Error).message)) return;
           await end(why(e));
         } finally { shared.busy = false; }
       };
       await tick();
-      if (session) timer = setInterval(() => void tick(), INTERVAL_MS);
+      if (session?.client === client) timer = setInterval(() => void tick(), INTERVAL_MS);
     } catch (e) {
-      if (!session && (e as Error).message === 'link lost') return; // our own Stop cut the link: keep its message
+      if (mine !== attempt) return; // our own Stop cut the link: keep its message
       pw.hidden = false;
       await end(why(e));
     }
