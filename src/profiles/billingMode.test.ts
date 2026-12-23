@@ -5,6 +5,7 @@ import type { DlmsData } from '../dlms/types';
 import type { SelectiveAccess } from '../dlms/get';
 import * as db from '../store/db';
 import { readBillingMode } from './billingMode';
+import { decodeRow } from './decode';
 import { billingTemplate, eventTemplate, loadTemplate } from './templates';
 
 const obisBytes = (o: string): DlmsData => ({ t: 'octet', v: Uint8Array.from(o.split('.').map(Number)) });
@@ -16,6 +17,9 @@ const BILLING = '1.0.98.1.0.255', LOAD = '1.0.99.1.0.255', PQ = '0.0.99.98.0.255
 const T0 = Date.UTC(2026, 0, 1);
 const clockAt = (n: number) => T0 + n * 900000;
 const row = (n: number): DlmsData => ({ t: 'structure', v: [{ t: 'datetime', v: { date: new Date(clockAt(n)), missing: false } }] });
+
+/** A load row as an earlier visit queued it. */
+const saved = (at: number | null) => decodeRow([{ t: 'datetime', v: { date: new Date(at ?? NaN), missing: at === null } }], loadTemplate(1));
 
 function fake(counts: Record<string, number>, clockOf: (n: number) => number = clockAt, capture?: (obis: string) => DlmsData) {
   const calls: Array<{ obis: string; attr: number; access?: SelectiveAccess }> = [];
@@ -56,7 +60,7 @@ describe('readBillingMode', () => {
     const r = await readBillingMode(client, mac, 1);
     expect(r.loadAdded).toHaveLength(3);
     expect(r.fullReread || r.nothingNew).toBe(false);
-    expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [6, 8]]);
+    expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [5, 8]]);
     expect(calls.filter((c) => c.obis === BILLING && c.attr === 2)).toHaveLength(1);
     expect(calls.filter((c) => c.obis === PQ && c.attr === 2)).toHaveLength(1);
     expect(await db.getProgress(mac)).toEqual({ lastEntry: 8, lastClock: clockAt(8) });
@@ -114,20 +118,17 @@ describe('readBillingMode', () => {
     expect(order).toEqual(['pending', 'progress']);
   });
 
-  it('full re-read drops stale pending entries above the new E', async () => {
+  it('full re-read keeps unexported rows the meter no longer holds, also newer ones', async () => {
     const mac = 'M-stale';
-    const old = (n: number) => row(n).t === 'structure' ? [{ key: 'clock', obis: '0.0.1.0.0.255', raw: n, scaler: 0, unit: '', value: clockAt(n), missing: false }] : [];
-    await db.appendPending(mac, Array.from({ length: 9 }, (_, i) => old(i + 1)), { from: 1, to: 9 });
+    await db.appendPending(mac, Array.from({ length: 9 }, (_, i) => saved(clockAt(i + 1))), { from: 1, to: 9 });
     await db.setProgress(mac, { lastEntry: 9, lastClock: 12345 });
     const r = await readBillingMode(fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 4 }).client, mac, 1);
     expect(r.fullReread).toBe(true);
     const pend = await db.getPending(mac);
     expect(pend).toMatchObject({ from: 1, to: 4 });
-    expect(pend?.rows).toHaveLength(4);
-    expect(pend?.rows[0][0].value).toBe(clockAt(1));
+    expect(pend?.rows.map((r) => r[0].value)).toEqual([5, 6, 7, 8, 9, 1, 2, 3, 4].map(clockAt));
   });
 
-  const saved = (value: number | null) => [{ key: 'clock', obis: '0.0.1.0.0.255', raw: value, scaler: 0, unit: '', value, missing: value === null }];
   const clocks = async (mac: string) => (await db.getPending(mac))!.rows.map((r) => r[0].value);
   const meter = (n: number, first: number) => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: n }, (i) => clockAt(first + i - 1)).client;
 
@@ -140,6 +141,19 @@ describe('readBillingMode', () => {
     await db.setProgress(mac, { lastEntry: 3, lastClock: 12345 });
     await readBillingMode(meter(2, 5), mac, 1);
     expect(await clocks(mac)).toEqual([1, 2, 3, 4, 5, 6].map(clockAt));
+  });
+
+  it('skips no row when a full buffer moves right after the marker was checked', async () => {
+    const mac = 'M-moves';
+    await db.setProgress(mac, { lastEntry: 5, lastClock: clockAt(5) });
+    let asked = 0;
+    const { client } = fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 8 });
+    const get = client.get.bind(client);
+    client.get = (async (c: number, obis: string, attr: number, a?: SelectiveAccess) => {
+      const moved = obis === LOAD && attr === 2 && ++asked > 1 && a?.kind === 'by-entry';
+      return get(c, obis, attr, moved ? { ...a, fromEntry: a.fromEntry + 1, toEntry: a.toEntry + 1 } : a);
+    }) as DlmsClient['get'];
+    expect((await readBillingMode(client, mac, 1)).loadAdded.map((r) => r[0].value)).toEqual([6, 7, 8].map(clockAt));
   });
 
   it('keeps every unexported row when the re-read finds an empty buffer', async () => {

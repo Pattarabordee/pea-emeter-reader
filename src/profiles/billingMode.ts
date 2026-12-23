@@ -26,14 +26,14 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
   const cols = vl.columns;
   const E = await getEntriesInUse(client, LOAD);
   const p = await getProgress(mac);
-  let from = 1, fullReread = false, nothingNew = false;
+  let from = 1, fullReread = false, nothingNew = false, after: Reading[][] | undefined;
   if (p) {
     const [row] = p.lastEntry <= E ? await readRange(client, LOAD, cols, p.lastEntry, p.lastEntry) : [];
     if (!row || row[0].value !== p.lastClock) fullReread = true;
     else if (E === p.lastEntry) nothingNew = true;
-    else from = p.lastEntry + 1;
+    else { from = p.lastEntry + 1; after = [row]; }
   }
-  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E);
+  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after });
   if (loadAdded.length) {
     await appendPending(mac, loadAdded, { from, to: E });
     const lastClock = loadAdded[loadAdded.length - 1][0].value;

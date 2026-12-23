@@ -57,7 +57,7 @@ export type Progress = { lastEntry: number; lastClock: number };
 type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][] };
 
 const byEntry = (e: PendingRec['entries']) => [...e].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
-const clockOf = (row: Reading[]) => row[0]?.value ?? null;
+const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.value]));
 
 export async function getProgress(mac: string): Promise<Progress | undefined> {
   return (await db()).get('loadProgress', mac);
@@ -76,9 +76,9 @@ export async function appendPending(mac: string, rows: Reading[][], meta: { from
   const cur: PendingRec | undefined = await tx.store.get(mac);
   let older = cur?.older ?? [], entries = cur?.entries ?? [];
   if (meta.from === 1) {
-    // Read from the start: it replaces the queue, except rows the ring buffer has dropped since.
-    const first = rows.map(clockOf).find((c) => c !== null);
-    older = [...older, ...byEntry(entries)].filter((r) => { const c = clockOf(r); return first === undefined || c === null || c < first!; });
+    // Read from the start: it replaces the queue, except rows the meter no longer holds.
+    const held = new Set(rows.map(content));
+    older = [...older, ...byEntry(entries)].filter((r) => !held.has(content(r)));
     entries = [];
   }
   const byIdx = new Map(entries);
@@ -123,10 +123,6 @@ export async function removePending(mac: string, rows: Reading[][]): Promise<voi
   const entries = (cur?.entries ?? []).filter((e) => !gone.has(JSON.stringify(e[1])));
   const older = (cur?.older ?? []).filter((r) => !gone.has(JSON.stringify(r)));
   await Promise.all([entries.length || older.length ? tx.store.put({ entries, older }, mac) : tx.store.delete(mac), tx.done]);
-}
-
-export async function clearPending(mac: string): Promise<void> {
-  await (await db()).delete('pending', mac);
 }
 
 export async function saveMeters(meters: MeterEntry[]): Promise<void> {

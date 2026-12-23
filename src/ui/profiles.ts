@@ -5,7 +5,7 @@ import { download, toCsv, toJson } from '../export/export';
 import { bangkokIso, exportName, meterKey } from '../export/format';
 import { readBillingMode } from '../profiles/billingMode';
 import { read24hVoltage } from '../profiles/voltage24h';
-import { clearPending, clearProgress, getPending, removePending } from '../store/db';
+import { clearProgress, getPending, removePending } from '../store/db';
 import { drawLoadChart } from './chart';
 import { READ_TIMEOUT_MS, renderReadings, shared, withTimeout } from './live';
 
@@ -165,9 +165,9 @@ export function mountProfiles(root: HTMLElement): void {
     if (!shared.meter) { status.textContent = 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน'; return; }
     const key = keyOf();
     if (!key) { status.textContent = NO_KEY; return; }
-    if (shared.busy) { status.textContent = 'กำลังอ่านอยู่ รอให้เสร็จก่อน'; return; } // in-flight read may setProgress/appendPending after our clear
-    void Promise.all([clearProgress(key), clearPending(key)])
-      .then(() => { status.textContent = 'ล้างจุดที่จำไว้แล้ว จดบิลครั้งต่อไปจะอ่านใหม่ทั้งหมด'; })
+    if (shared.busy) { status.textContent = 'กำลังอ่านอยู่ รอให้เสร็จก่อน'; return; } // in-flight read may setProgress after our clear
+    void clearProgress(key)
+      .then(() => { status.textContent = 'จดบิลครั้งต่อไปจะอ่านใหม่ทั้งหมด แถวที่ยังไม่ส่งออกยังอยู่'; })
       .catch((e) => { status.textContent = `ล้างไม่สำเร็จ (${(e as Error).message})`; });
   };
   modes.append(
