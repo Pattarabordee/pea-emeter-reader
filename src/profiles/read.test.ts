@@ -41,6 +41,15 @@ describe('readRange', () => {
     await expect(readRange(capped(0), OBIS, cols, 1, 60)).rejects.toThrow(/no rows/);
   });
 
+  it('takes the asked rows when the meter ignores the range, and never calls a short buffer complete', async () => {
+    const ignores = { get: async () => ({ t: 'array', v: all(60) }) } as unknown as DlmsClient;
+    expect(vals(await readRange(ignores, OBIS, cols, 1, 60))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    expect(vals(await readRange(ignores, OBIS, cols, 31, 60))[0]).toBe(31);
+    let kept = 0;
+    await expect(readRange(fake(20, true).client, OBIS, cols, 1, 50, { onChunk: (n) => { kept = n; } })).rejects.toThrow('got 20 of 50');
+    expect(kept).toBe(20);
+  });
+
   it('returns [] with no GET when toEntry < fromEntry', async () => {
     const { client, calls } = fake(10);
     expect(await readRange(client, OBIS, cols, 5, 4)).toEqual([]);

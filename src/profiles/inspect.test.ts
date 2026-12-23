@@ -46,10 +46,10 @@ describe('judgeLeak', () => {
 
 describe('readSnapshot', () => {
   const su = (s: number, u: number): DlmsData => ({ t: 'structure', v: [{ t: 'i8', v: s }, { t: 'enum', v: u }] });
-  const fake = (neutral: () => DlmsData) => ({
+  const fake = (neutral: () => DlmsData, iScaler = -2) => ({
     async get(_c: number, obis: string, attr: number): Promise<DlmsData> {
       const reg: Record<string, [number, number, number]> = { // raw, scaler, unit; the GUNKUL field values with the wrong current decade
-        '1.0.12.7.0.255': [22951, -2, 35], '1.0.31.7.0.255': [873, -2, 33], '1.0.9.7.0.255': [20293, -2, 28],
+        '1.0.12.7.0.255': [22951, -2, 35], '1.0.31.7.0.255': [873, iScaler, 33], '1.0.9.7.0.255': [20293, -2, 28],
       };
       if (obis === '1.0.91.7.0.255') return attr === 3 ? su(-2, 33) : neutral();
       if (!reg[obis]) throw new Error('data-access-result 4');
@@ -58,14 +58,14 @@ describe('readSnapshot', () => {
   }) as unknown as DlmsClient;
   const at = (p: ProfileData, key: string) => p.rows[0][p.columns.findIndex((c) => c.key === key) + 1];
 
-  it('gives the neutral the same decade correction as the phase current', async () => {
+  it('leaves the neutral empty when the phase current needed a decade correction: guessing could hide a leak', async () => {
     const p = await readSnapshot(fake(() => ({ t: 'u32', v: 870 })), 1, 2);
     expect(p.rows).toHaveLength(2);
     expect(at(p, 'current')).toBeCloseTo(0.873, 6);
-    expect(at(p, 'currentN')).toBeCloseTo(0.87, 6);
+    expect(at(p, 'currentN')).toBeNull();
   });
   it('a refused neutral is empty, but a lost link fails the read', async () => {
-    expect(at(await readSnapshot(fake(() => { throw new Error('data-access-result 4'); }), 1, 1), 'currentN')).toBeNull();
-    await expect(readSnapshot(fake(() => { throw new Error('link lost'); }), 1, 1)).rejects.toThrow('link lost');
+    expect(at(await readSnapshot(fake(() => { throw new Error('data-access-result 4'); }, -3), 1, 1), 'currentN')).toBeNull();
+    await expect(readSnapshot(fake(() => { throw new Error('link lost'); }, -3), 1, 1)).rejects.toThrow('link lost');
   });
 });

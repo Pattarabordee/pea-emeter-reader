@@ -25,6 +25,7 @@ export class DlmsClient {
   private queue: Array<HdlcEvent | Error> = [];
   private waiter?: { resolve: (e: HdlcEvent) => void; reject: (e: Error) => void };
   lost = false; // the link is gone or out of step: only a fresh one helps
+  closed = false; // set when the user stops: no more reconnects
   lastRx = 0; // when the last useful frame came in: a long answer is progress
   private passwordSent = false;
   private passwordOk = false;
@@ -155,12 +156,13 @@ export class DlmsClient {
         const fresh = this.lost && !!this.o.reopen;
         if (fresh) {
           await new Promise((r) => setTimeout(r, 500 * Math.max(1, attempt))); // Android often refuses a connect right after a drop
+          if (this.closed) throw new Error('stopped');
           await this.reconnect();
         }
         return await run(fresh);
       } catch (e) {
         err = e;
-        if (!this.lost || !this.o.reopen || (this.passwordSent && !this.passwordOk)) throw e; // a refusal or a decode error: reconnecting would not help
+        if (this.closed || !this.lost || !this.o.reopen || (this.passwordSent && !this.passwordOk)) throw e; // a refusal or a decode error: reconnecting would not help
       }
     }
     throw err;

@@ -79,6 +79,7 @@ export class BleTransport implements Transport {
     notifyChar: BluetoothRemoteGATTCharacteristic,
     private readonly chunkSize = 20,
     private readonly delayMs = 10,
+    private readonly mine: () => boolean = () => true, // false once a newer connect owns the device's one GATT object
   ) {
     const onBytes = (ev: Event) => {
       const dv = (ev.target as BluetoothRemoteGATTCharacteristic).value;
@@ -132,7 +133,15 @@ export class BleTransport implements Transport {
     }, spent ? GIVE_UP_MS : RESEND_MS);
   }
 
-  private async send(b: Uint8Array): Promise<void> {
+  // One frame at a time: a late answer may start the next request while a resend is still going out in pieces.
+  private sending: Promise<void> = Promise.resolve();
+  private send(b: Uint8Array): Promise<void> {
+    const p = this.sending.then(() => this.sendNow(b));
+    this.sending = p.catch(() => {});
+    return p;
+  }
+
+  private async sendNow(b: Uint8Array): Promise<void> {
     const noResp = this.writeChar.properties.writeWithoutResponse;
     const parts = chunk(b, this.chunkSize);
     for (const [i, p] of parts.entries()) {
@@ -146,7 +155,7 @@ export class BleTransport implements Transport {
   disconnect(): void {
     clearTimeout(this.timer);
     this.last = undefined;
-    if (this.server.connected) this.server.disconnect();
+    if (this.server.connected && this.mine()) this.server.disconnect();
   }
 }
 
@@ -166,8 +175,8 @@ export function deviceRequest(names: string[]): RequestDeviceOptions {
 }
 
 /** Chooser-based connect (cannot target a MAC; Web Bluetooth hides it). Returns the transport and the device's
- *  advertised name (usually the serial), which labels an off-list meter. Glue: field-verified, not run in CI. */
-export async function connectMeter(chunkSize?: number, names: string[] = []): Promise<{ transport: BleTransport; name: string; reopen: () => Promise<BleTransport> }> {
+ *  advertised name (usually the serial), which labels an off-list meter. `stale` = the user pressed Stop: no more tries. Glue: field-verified, not run in CI. */
+export async function connectMeter(chunkSize?: number, names: string[] = [], stale: () => boolean = () => false): Promise<{ transport: BleTransport; name: string; reopen: () => Promise<BleTransport> }> {
   const device = await navigator.bluetooth.requestDevice(deviceRequest(names));
   // reopen: a new link to the same device with no chooser (field run 2026-11-19: Bluefy reconnects in about 1 s)
   const reopen = () => openTransport(device, chunkSize);
@@ -175,29 +184,35 @@ export async function connectMeter(chunkSize?: number, names: string[] = []): Pr
     try { return { transport: await reopen(), name: device.name ?? '', reopen }; } catch (e) {
       if (n >= CONNECT_TRIES) throw e; // a first connect often fails on a weak signal and works a moment later
       await sleep(500 * n);
+      if (stale()) throw e;
     }
   }
 }
+
+const owner = new WeakMap<BluetoothRemoteGATTServer, object>(); // the newest connect; an older one must not cut its link
 
 /** One try, bounded: a connect or a service search that hangs is cut off, so the caller can try again. */
 async function openTransport(device: BluetoothDevice, chunkSize?: number): Promise<BleTransport> {
   const gatt = device.gatt;
   if (!gatt) throw new Error('device has no GATT');
+  const me = {}, mine = () => owner.get(gatt) === me;
+  owner.set(gatt, me);
   if (gatt.connected) { gatt.disconnect(); await sleep(500); } // a transport left over from the last try must not keep listening
   let timer: ReturnType<typeof setTimeout> | undefined, over = false;
+  if (!mine()) throw new Error('stopped');
   try {
     return await Promise.race([
-      openOnce(gatt, () => over, chunkSize),
+      openOnce(gatt, () => over || !mine(), mine, chunkSize),
       new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('ต่อ Bluetooth ไม่ติด')), CONNECT_MS); }),
     ]);
   } catch (e) {
     over = true;
-    gatt.disconnect(); // also cancels a connect still in progress
+    if (mine()) gatt.disconnect(); // also cancels a connect still in progress
     throw e;
   } finally { clearTimeout(timer); }
 }
 
-async function openOnce(gatt: BluetoothRemoteGATTServer, over: () => boolean, chunkSize?: number): Promise<BleTransport> {
+async function openOnce(gatt: BluetoothRemoteGATTServer, over: () => boolean, mine: () => boolean, chunkSize?: number): Promise<BleTransport> {
   const server = await gatt.connect();
   let chars: BluetoothRemoteGATTCharacteristic[] = [];
   for (const s of SERVICE_UUIDS) {
@@ -216,5 +231,5 @@ async function openOnce(gatt: BluetoothRemoteGATTServer, over: () => boolean, ch
   }
   await notifyChar.startNotifications();
   if (over()) throw new Error('too late'); // a newer try owns the link by now
-  return new BleTransport(server, writeChar, notifyChar, chunkSize);
+  return new BleTransport(server, writeChar, notifyChar, chunkSize, undefined, mine);
 }

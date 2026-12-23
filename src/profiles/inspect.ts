@@ -21,16 +21,15 @@ export async function getObjectList(client: DlmsClient): Promise<CosemObject[]> 
   return out;
 }
 
-/** Neutral current, or null when the meter refuses the register. `shift` = decades readLive corrected the phase
- *  current by: whether this register needs it too is unknown, so the decade nearest to the phase current is taken. */
-async function readNeutral(client: DlmsClient, shift: number, phase: number | null): Promise<number | null> {
+/** Neutral current, or null when the meter refuses the register. `shifted` = readLive had to correct the decimal place of
+ *  the phase current: whether the neutral needs that too is unknown, and a guess could hide a leak, so it is null too. */
+async function readNeutral(client: DlmsClient, shifted: boolean): Promise<number | null> {
+  if (shifted) return null;
   try {
     const d = await client.get(3, NEUTRAL_CURRENT, 2);
     const su = await scalerUnitOf(client, 3, NEUTRAL_CURRENT);
     if (!su || !('v' in d) || typeof d.v !== 'number') return null;
-    const own = d.v * 10 ** su.scaler, moved = own * 10 ** shift;
-    const off = (x: number) => Math.abs(Math.log10(Math.abs(x) / Math.abs(phase || 1)));
-    return Number((shift && off(moved) < off(own) ? moved : own).toFixed(4));
+    return Number((d.v * 10 ** su.scaler).toFixed(4));
   } catch (e) {
     if (/data-access-result/.test((e as Error).message)) return null;
     throw e;
@@ -47,7 +46,7 @@ export async function readSnapshot(client: DlmsClient, type: 1 | 3, samples: num
     const failed = live.find((r) => r.missing && r.error && !/data-access-result|bad scaler_unit|non-numeric/.test(r.error));
     if (failed) throw new Error(`${failed.key}: ${failed.error}`);
     const i = live.find((r) => r.key === 'current');
-    const neutral = await readNeutral(client, i && !i.missing && declared ? i.scaler - declared.scaler : 0, i?.value ?? null);
+    const neutral = await readNeutral(client, !!i && !i.missing && !!declared && i.scaler !== declared.scaler);
     out.columns = [...live.map((r) => ({ key: r.key, obis: r.obis, unit: r.unit, scaler: r.scaler })), { key: 'currentN', obis: NEUTRAL_CURRENT, unit: 'A', scaler: 0 }];
     out.rows.push([Date.now(), ...live.map((r) => r.value), neutral]);
     out.entries = n;
@@ -78,7 +77,7 @@ export function judgeLeak(state: LeakState, p: ProfileData, type: 1 | 3): LeakRe
   if (state === 'normal') {
     if (type === 3) return { level: 'unknown', text: 'มิเตอร์ 3 เฟส: กระแสนิวทรัลเกิดจากโหลดไม่สมดุลได้ จึงใช้ตัดสินไฟรั่วไม่ได้ ให้วัดตอนปลดโหลดและตอนปลดเมนแทน' };
     const line = column('current'), neutral = column('currentN');
-    if (neutral.every((x) => x == null)) return { level: 'unknown', text: 'มิเตอร์นี้ไม่ให้ค่ากระแสนิวทรัล จึงเทียบไม่ได้ ให้วัดตอนปลดโหลดและตอนปลดเมนแทน' };
+    if (neutral.every((x) => x == null)) return { level: 'unknown', text: 'มิเตอร์นี้ไม่ให้ค่ากระแสนิวทรัลที่เชื่อถือได้ จึงเทียบไม่ได้ ให้วัดตอนปลดโหลดและตอนปลดเมนแทน' };
     if ([...line, ...neutral].some((x) => x == null)) return { level: 'unknown', text: 'อ่านกระแสไม่ครบ จึงสรุปไม่ได้ ให้วัดใหม่' };
     const pairs = line.map((l, i) => ({ l: l!, n: neutral[i]!, d: Math.abs(l! - neutral[i]!), top: Math.max(l!, neutral[i]!) }));
     if (pairs.some((x) => x.top < MIN_LOAD_A)) return { level: 'unknown', text: `โหลดน้อยกว่า ${MIN_LOAD_A} A เทียบแล้วสรุปไม่ได้ ให้เปิดเครื่องใช้ไฟฟ้าแล้ววัดใหม่` };

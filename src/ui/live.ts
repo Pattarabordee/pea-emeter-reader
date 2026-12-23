@@ -129,6 +129,7 @@ export function mountLive(root: HTMLElement): void {
     session = undefined;
     shared.client = undefined; shared.meter = undefined;
     if (s) {
+      s.client.closed = true;
       try { await withTimeout(s.client.release(), 'release'); } catch { /* link may already be gone */ }
       s.transport.disconnect();
     }
@@ -164,7 +165,7 @@ export function mountLive(root: HTMLElement): void {
     try {
       const names = listed && !offList.checked && !noFilter.has(listed.mac)
         ? [...new Set([listed.name, serials.get(listed.mac)].filter((s): s is string => !!s))] : [];
-      const { transport, name, reopen } = await connectMeter(undefined, names).catch((e) => { // first await after the click keeps the user gesture
+      const { transport, name, reopen } = await connectMeter(undefined, names, () => mine !== attempt).catch((e) => { // first await after the click keeps the user gesture
         if (!names.length || (e as Error).name !== 'NotFoundError') throw e;
         noFilter.add(listed!.mac);
         throw new Error(`ไม่ได้เลือก ${names.join(' / ')}: ถ้ารายการว่าง กด Connect อีกครั้งเพื่อแสดงมิเตอร์ทั้งหมด`);
@@ -188,22 +189,28 @@ export function mountLive(root: HTMLElement): void {
       });
       session = { transport, client };
       await withTimeout(client.open(), 'associate', OPEN_TIMEOUT_MS);
+      if (mine !== attempt) return;
       shared.client = client; shared.meter = m;
       if (m.mac) await setPassword(m.mac, pw.value); // only a password that worked is persisted; off-list has no stable key
       await setPassword(COMMON, pw.value);
       pw.hidden = true; // it worked: nothing to retype (an earlier failed try may have shown the box)
       const tick = async () => {
-        if (shared.busy || shared.waiting || !session) return;
+        if (shared.busy || shared.waiting || session?.client !== client) return;
         shared.busy = true;
         try {
-          renderDashboard(out, await withTimeout(readLive(client, m.type), 'read', READ_TIMEOUT_MS));
+          const values = await withTimeout(readLive(client, m.type), 'read', READ_TIMEOUT_MS);
+          if (session?.client !== client) return;
+          renderDashboard(out, values);
           status.textContent = `${m.name} · อัปเดต ${new Date().toLocaleTimeString()}`;
         } catch (e) {
+          if (session?.client !== client) return; // stopped meanwhile: a newer session is not ours to end
+          // A register that hangs must not lock a waiting History out: its first GET reconnects.
+          if (shared.waiting && client.lost && !/no response in/.test((e as Error).message)) return;
           await end(why(e));
         } finally { shared.busy = false; }
       };
       await tick();
-      if (session) timer = setInterval(() => void tick(), INTERVAL_MS);
+      if (session?.client === client) timer = setInterval(() => void tick(), INTERVAL_MS);
     } catch (e) {
       if (mine !== attempt) return; // our own Stop cut the link: keep its message
       pw.hidden = false;

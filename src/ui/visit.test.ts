@@ -119,6 +119,23 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.text(v.live)).toBe('Disconnected');
   });
 
+  it('Stop in the middle of a live read, then Connect: the old read leaves the new session alone', async () => {
+    let hang = true;
+    const v = await visit({ fault: (n) => (hang && n > 20 ? 'hang' : undefined) });
+    await vi.advanceTimersByTimeAsync(5000); // the poll is now stuck on a meter that went silent
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(0);
+    hang = false;
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(90_000);
+    expect(v.text(v.live)).toContain('อัปเดต');
+    expect(v.log.connects).toBe(2);
+  });
+
+  it('a live register that always hangs does not lock the history out', async () => {
+    const v = await visit({ fault: (n, obis) => (n > 20 && obis === '1.0.13.7.0.255' ? 'hang' : undefined) });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sets(await v.read('กราฟแรงดัน + ไฟล์ SAP'))).toEqual([['load', 300, undefined]]);
+  });
+
   it('a set the meter never answers costs only that set', async () => {
     const v = await visit({ fault: (_, obis) => (obis === '1.0.98.1.0.255' ? 'drop' : undefined) });
     expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(without('billing'));
