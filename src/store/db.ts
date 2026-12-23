@@ -80,22 +80,30 @@ export async function clearProgress(mac: string): Promise<void> {
   await (await db()).delete('loadProgress', mac);
 }
 
-export async function appendPending(mac: string, rows: Reading[][], meta: { from: number; to: number; unchecked?: boolean }): Promise<void> {
+const clockOf = (r: Reading[]) => r[0]?.value ?? null;
+const byClock = (rows: Reading[][]) => (rows.every((r) => clockOf(r) !== null) ? [...rows].sort((a, b) => clockOf(a)! - clockOf(b)!) : rows);
+
+/** `again` = a later part of a read that began at entry 1. */
+export async function appendPending(mac: string, rows: Reading[][], meta: { from: number; to: number; unchecked?: boolean; again?: boolean }): Promise<void> {
   const tx = (await db()).transaction('pending', 'readwrite');
   const cur: PendingRec | undefined = await tx.store.get(mac);
   let older = cur?.older ?? [], entries = cur?.entries ?? [];
-  if (meta.from > 1 && older.length) { // a later part of a read from the start: the same row, known by its clock, is held once
-    const held = new Set(rows.filter((r) => r[0]?.raw != null).map(content));
+  let hole = false;
+  if (meta.from > 1 && older.length) { // maybe the rest of a read from the start: a row is held once. In a new read, one without a clock could be another row
+    const held = new Set(rows.filter((r) => meta.again || r[0]?.raw != null).map(content));
     older = older.filter((r) => !held.has(content(r)));
   }
   if (meta.from === 1) {
     // Read from the start: it replaces the queue, except rows the meter no longer holds.
     const held = new Set(rows.map(content));
-    older = [...older, ...byEntry(entries)].filter((r) => !held.has(content(r)));
+    const queued = [...older, ...byEntry(entries)], start = rows.map(clockOf).find((c) => c !== null);
+    older = byClock(queued.filter((r) => !held.has(content(r))));
+    // Nothing queued reaches the oldest row the meter still holds: it may have overwritten rows in between.
+    hole = queued.length > 0 && older.length === queued.length && !(start != null && queued.some((r) => clockOf(r) !== null && clockOf(r)! >= start));
     entries = [];
   }
   // Once unchecked, the queue stays so until those rows are gone.
-  const kept = entries.length + older.length > 0, unchecked = !!meta.unchecked || (kept && doubtful(cur!));
+  const kept = entries.length + older.length > 0, unchecked = !!meta.unchecked || hole || (kept && doubtful(cur!));
   const byIdx = new Map(entries);
   rows.forEach((row, i) => byIdx.set(meta.from + i, row));
   await Promise.all([tx.store.put({ entries: [...byIdx], older, unchecked }, mac), tx.done]);
@@ -107,7 +115,7 @@ export async function moveEntries(mac: string, p: Progress, by: number): Promise
   const cur: PendingRec | undefined = await tx.objectStore('pending').get(mac);
   if (cur) {
     const moved = cur.entries.map(([n, r]): [number, Reading[]] => [n - by, r]);
-    void tx.objectStore('pending').put({ ...cur, unchecked: doubtful(cur), older: [...(cur.older ?? []), ...byEntry(moved.filter(([n]) => n < 1))], entries: moved.filter(([n]) => n >= 1) }, mac);
+    void tx.objectStore('pending').put({ ...cur, unchecked: doubtful(cur), older: byClock([...(cur.older ?? []), ...byEntry(moved.filter(([n]) => n < 1))]), entries: moved.filter(([n]) => n >= 1) }, mac);
   }
   void tx.objectStore('loadProgress').put({ ...p, lastEntry: p.lastEntry - by }, mac);
   await tx.done;

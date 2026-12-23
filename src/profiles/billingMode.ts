@@ -7,6 +7,7 @@ import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Rea
 
 const BILLING = '1.0.98.1.0.255';
 const LOAD = '1.0.99.1.0.255';
+const SAVE_MS = 5000; // each save rewrites the whole queue
 const PQ = '0.0.99.98.0.255';
 
 const full = async (client: DlmsClient, obis: string, cols: ColumnSpec[], onUnchecked: () => void) =>
@@ -28,7 +29,7 @@ async function findMarker(client: DlmsClient, cols: ColumnSpec[], p: Progress): 
 
 /** Mode A: Billing + PQ are snapshots re-read in full; Load is read as a delta since the stored marker.
  *  `keep` gets each snapshot as soon as it is read: the load read after them takes longest and may lose the link.
- *  Its rows are queued and the marker moved chunk by chunk, so the next call goes on where this one was cut off. */
+ *  Its rows are queued and the marker moved while it is read, so the next call goes on where this one was cut off. */
 export async function readBillingMode(client: DlmsClient, mac: string /* meterKey */, type: 1 | 3, keep: (p: ProfileData) => Promise<void> = async () => {},
   onLoad: (saved: number, total: number) => void = () => {}): Promise<{
   billing: Reading[][]; pq: Reading[][]; loadAdded: Reading[][]; fullReread: boolean; nothingNew: boolean; layoutWarning: boolean; unchecked: boolean; noScale: string[];
@@ -60,17 +61,21 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
   }
   let loadUnchecked = false;
   let saved = 0, newest: Reading[] | undefined;
+  let got: Reading[][] = [], savedAt = 0;
   const save = async (rows: Reading[][]) => {
     if (saved && rows[saved - 1] !== newest) saved = 0; // the read has started over
-    if (rows.length === saved) return;
+    if (rows.length <= saved) return;
     const to = from + rows.length - 1, last = rows[rows.length - 1];
-    await appendPending(mac, rows.slice(saved), { from: from + saved, to, unchecked: loadUnchecked });
-    saved = rows.length; newest = last;
+    await appendPending(mac, rows.slice(saved), { from: from + saved, to, unchecked: loadUnchecked, again: from === 1 && saved > 0 });
+    saved = rows.length; newest = last; savedAt = Date.now();
     // an unreadable clock can't anchor the next delta check, so leave the marker alone and re-read next visit
     if (last[0].value !== null) await setProgress(mac, { lastEntry: to, lastClock: last[0].value, last: content(last) });
     onLoad(saved, E - from + 1);
   };
-  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked: () => { loadUnchecked = true; }, onChunk: (_, rows) => save(rows) });
+  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked: () => { loadUnchecked = true; }, onChunk: (_, rows) => {
+    got = rows;
+    return Date.now() - savedAt >= SAVE_MS ? save(rows) : undefined;
+  } }).catch(async (e) => { await save(got).catch(() => {}); throw e; });
   await save(loadAdded); // a meter that refuses by-entry reads sends all rows at once, without a chunk
   return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning, unchecked: unchecked || loadUnchecked,
     noScale: [...new Set([...vb.noScale, ...vp.noScale, ...vl.noScale])] };

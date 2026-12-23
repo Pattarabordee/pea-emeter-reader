@@ -38,8 +38,9 @@ export async function readRange(
       const want = Math.min(CHUNK, toEntry - from + 1) + again;
       let rows = await readRowsByEntry(client, obis, from - again, want);
       if (rows.length > want) { // the meter ignored the range: usable only when it sent the whole buffer
-        if (last.length || rows.length < toEntry) throw new Error(`profile: asked for ${want} rows, got ${rows.length}`);
-        rows = rows.slice(fromEntry - 1, toEntry);
+        if (out.length || rows.length < toEntry) throw new Error(`profile: asked for ${want} rows, got ${rows.length}`);
+        opts?.onFallback?.();
+        rows = rows.slice(from - again - 1, toEntry);
       }
       const page = decode(rows), before = page.splice(0, again);
       let stands = !rows.length || same(before, known.slice(0, before.length));
@@ -66,11 +67,12 @@ export async function readRange(
     return out;
   } catch (e) {
     // Only a meter access refusal on the first chunk triggers the slow path; anything else (timeouts, desync) propagates.
-    if (last.length || !/data-access-result/.test(String((e as Error).message))) throw e;
+    if (out.length || !/data-access-result/.test(String((e as Error).message))) throw e;
   }
   opts?.onFallback?.();
   const buf = await client.get(7, obis, 2);
   if (buf.t !== 'array') throw new Error(`profile: buffer of ${obis} is not an array (got ${buf.t})`);
+  if (last.length && !same(decode(buf.v.slice(fromEntry - 1 - last.length, fromEntry - 1)), last)) throw new Error('profile: the rows do not go on from the last one read');
   if (buf.v.length < toEntry) { // keep what came, but never call it complete
     const rows = decode(buf.v.slice(fromEntry - 1));
     if (rows.length) await opts?.onChunk?.(rows.length, rows);

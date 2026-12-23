@@ -286,6 +286,43 @@ describe('readBillingMode', () => {
     expect(await clocks(mac)).toEqual(range(1, 110));
   });
 
+  it('says so when the meter has overwritten rows between the queue and its oldest one', async () => {
+    const mac = 'M-hole';
+    await expect(readBillingMode(cutMeter(100, 1, 60).client, mac, 1)).rejects.toThrow('link lost');
+    expect((await db.getPending(mac))!.unchecked).toBe(false);
+    await readBillingMode(cutMeter(100, 97).client, mac, 1); // 51..96 are gone
+    expect(await clocks(mac)).toEqual([...range(1, 50), ...range(97, 196)]);
+    expect((await db.getPending(mac))!.unchecked).toBe(true);
+  });
+
+  it('a full re-read over a queue that starts later than the buffer is no hole, and holds clockless rows once', async () => {
+    const mac = 'M-later', bad = () => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 100 }, (n) => (n === 60 ? NaN : clockAt(n))).client;
+    await db.appendPending(mac, range(61, 90).map((c) => saved(c)), { from: 61, to: 90 });
+    await readBillingMode(cutMeter(100, 1).client, mac, 1);
+    expect(await db.getPending(mac)).toMatchObject({ unchecked: false, from: 1, to: 100 });
+    for (let i = 0; i < 2; i++) { await db.clearProgress('M-nan'); await readBillingMode(bad(), 'M-nan', 1); }
+    expect((await db.getPending('M-nan'))!.rows).toHaveLength(100);
+  });
+
+  /** A meter that refuses by-entry access, or sends the whole buffer whatever was asked. */
+  const wholeOnly = (n: number, first: number, refuse: boolean) => {
+    const { client } = cutMeter(n, first), get = client.get.bind(client);
+    client.get = (async (c: number, obis: string, attr: number, a?: SelectiveAccess) => {
+      if (obis !== LOAD || attr !== 2) return get(c, obis, attr, a);
+      if (a && refuse) throw new Error('data-access-result 3');
+      return get(c, obis, attr, { kind: 'by-entry', fromEntry: 1, toEntry: n } as SelectiveAccess);
+    }) as DlmsClient['get'];
+    return client;
+  };
+  it.each([true, false])('a meter that sends only whole buffers is read again on the next visits (refuses: %s)', async (refuse) => {
+    const mac = `M-whole-${refuse}`;
+    await readBillingMode(wholeOnly(100, 1, refuse), mac, 1);
+    expect((await readBillingMode(wholeOnly(110, 1, refuse), mac, 1)).loadAdded).toHaveLength(10); // grown
+    expect((await readBillingMode(wholeOnly(110, 4, refuse), mac, 1)).fullReread).toBe(true); // moved
+    expect(await clocks(mac)).toEqual(range(1, 113));
+    expect((await db.getPending(mac))!.unchecked).toBe(false);
+  });
+
   it('a row with the same clock but other values is not taken for the marked one', async () => {
     const mac = 'M-other-row';
     await readBillingMode(cutMeter(30, 1).client, mac, 1);
