@@ -25,6 +25,8 @@ const time = (ms: number | null | undefined) => (ms == null ? '—' : bangkokIso
 const KIND: Record<ProfileData['kind'], string> = { event: 'log เหตุการณ์', load: 'Load profile', billing: 'Billing', live: 'ค่าสด', log: 'log' };
 const kindName = (p: ProfileData) => `${KIND[p.kind]}${p.kind === 'log' ? ` ${p.obis}` : ''}${p.note ? ` (${p.note})` : ''}`;
 
+const unchecked = (p: ProfileData) => !p.gapless && p.kind !== 'live' && p.rows.length > 0;
+
 /** Glue (Web Bluetooth link from the Live screen + IndexedDB): event log, voltage history, SAP file. GETs only.
  *  Every read is saved in this browser as soon as it ends (also a partial one), so nothing read in the field is lost. */
 export function mountHistory(root: HTMLElement): void {
@@ -65,8 +67,8 @@ export function mountHistory(root: HTMLElement): void {
       download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
-    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind !== 'live' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
-    if (!p.gapless && p.kind !== 'live' && p.rows.length) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย ถ้าต้องใช้ครบ ให้อ่านใหม่อีกครั้ง'));
+    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
+    if (unchecked(p)) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย'));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };
@@ -75,7 +77,7 @@ export function mountHistory(root: HTMLElement): void {
     const all = await listReads();
     list.replaceChildren(...(all.length ? all.map((r) => {
       const d = h('div'); d.className = 'row';
-      d.append(h('span', `${time(r.at)} · ${r.name} · ${kindName(r.profile)} ${r.profile.rows.length} แถว${r.profile.error ? ' (ไม่ครบ)' : ''}`),
+      d.append(h('span', `${time(r.at)} · ${r.name} · ${kindName(r.profile)} ${r.profile.rows.length} แถว${r.profile.error ? ' (ไม่ครบ)' : unchecked(r.profile) ? ' (ยืนยันไม่ได้)' : ''}`),
         btn('ดู', () => show(r)),
         btn('ลบ', () => { if (reading) alert('กำลังอ่านมิเตอร์อยู่ ลบได้เมื่ออ่านเสร็จ'); else if (r.id != null && confirm('ลบข้อมูลนี้ออกจากเครื่อง?')) void deleteRead(r.id).then(refreshList); }));
       return d;

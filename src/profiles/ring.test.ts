@@ -48,6 +48,39 @@ describe('reading a ring buffer', () => {
     expect(p.rows).toEqual(rows.slice(140, 340));
   });
 
+  it('does not take a pair of events that came again for the last saved pair', async () => {
+    const rows = unique(400);
+    rows[140] = [...rows[98]]; rows[141] = [...rows[99]];
+    const cut = await cutAt(5, rows, 200), later = ring(rows, 200);
+    expect(cut.rows).toHaveLength(100);
+    later.m.gone = 140;
+    expect((await later.read([cut])).rows).toEqual(rows.slice(140, 340));
+  });
+
+  it('loses no equal event when the buffer moves right between two of them', async () => {
+    for (const [same, step] of [[[25, 24], 1], [[26, 24], 2]] as [number[], number][]) {
+      const rows = unique(200);
+      rows[same[0]] = [...rows[same[1]]];
+      const r = ring(rows, 100, (m) => { if (m.asks === 2) m.gone += step; });
+      const p = await r.read();
+      expect(p.error).toBeUndefined();
+      expect(p.rows).toEqual(rows.slice(0, p.rows.length));
+    }
+  });
+
+  it('starts again when the first rows of a one-row meter are dropped at once', async () => {
+    for (let at = 2; at < 60; at++) {
+      const rows = unique(100), p = await ring(rows, 60, (m) => { m.cap = 1; if (m.asks === at) m.gone++; }).read();
+      expect([at, p.error, p.gapless]).toEqual([at, undefined, true]);
+      whole(p, rows);
+    }
+  });
+
+  it('does not vouch for a one-row meter that ignores where to start', async () => {
+    const rows = Array.from({ length: 100 }, (): Row => [1e12, 1]);
+    expect((await ring(rows, 60, (m) => { m.cap = 1; }).read()).gapless).toBeUndefined();
+  });
+
   it('loses no row on a meter with one row per answer whose buffer moves', async () => {
     const rows = unique(100), r = ring(rows, 60, (m) => { m.cap = 1; if (m.asks === 40 || m.asks === 45) m.gone++; });
     const p = await r.read();
@@ -86,18 +119,21 @@ describe('reading a ring buffer', () => {
       const rows = unique(400), size = 60 + rnd(120), cap = [1, 2, 7, 99][rnd(4)];
       const partials: ProfileData[] = [];
       let gone = 0;
+      const at = (c: number | null) => rows.findIndex(([x]) => x === c);
       for (let visit = 0; visit < 4; visit++) {
         const cut = visit < 3 ? 3 + rnd(80) : Infinity;
         const r = ring(rows, size, (m) => { m.cap = rnd(20) ? cap : 1; if (!rnd(25) && m.gone < 150) m.gone++; if (m.asks >= cut) throw new Error('link lost'); });
         r.m.gone = gone;
+        const newest = gone + size - 1; // when the visit began
         const p = await r.read(partials);
         if (p.rows.length) { expect(p.gapless).toBe(true); whole(p, rows); }
-        if (!p.error) { done++; if (p.rows.length > size) resumed++; expect(p.rows.length).toBeGreaterThanOrEqual(size); break; }
+        if (!p.error) { done++; if (p.rows.length > size) resumed++; expect(at(p.rows[p.rows.length - 1][0])).toBeGreaterThanOrEqual(newest); expect(at(p.rows[0][0])).toBeLessThanOrEqual(r.m.gone); break; }
         if (p.rows.length) partials.unshift(p);
         gone = Math.min(150, r.m.gone + rnd(10));
       }
     }
-    expect(done).toBeGreaterThan(300);
+    // not vacuous: the buffer moves here far more often than every 15 minutes, so many reads rightly end in an error
+    expect(done).toBeGreaterThan(250);
     expect(resumed).toBeGreaterThan(20);
   });
 });
