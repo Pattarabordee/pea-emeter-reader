@@ -375,6 +375,22 @@ describe('another meter than the one selected', () => {
     expect(v.log.gets).toBe(0);
   });
 
+  it('a yes for a name without a number does not cover the next device with that name', async () => {
+    const ask = vi.fn(() => true);
+    vi.stubGlobal('confirm', ask);
+    const v = await visit({ name: 'BLE-Meter' });
+    for (const times of [1, 2]) {
+      v.press(v.live, 'เชื่อมต่อ');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(v.text(v.live)).toContain('อัปเดต');
+      expect(ask).toHaveBeenCalledTimes(times);
+      expect(v.log.gets).toBeGreaterThan(0);
+      v.press(v.live, 'หยุดเชื่อมต่อ');
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    vi.unstubAllGlobals();
+  });
+
   it('a pick on the map while an off-list meter still connects does not rename that meter', async () => {
     const v = await visit({ name: 'GK009900000077', failConnects: 1 });
     const { shared } = await import('./live');

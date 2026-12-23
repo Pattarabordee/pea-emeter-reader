@@ -219,7 +219,7 @@ export function mountLive(root: HTMLElement): void {
           transport.disconnect();
           throw new Error(`ยกเลิก: ${name || 'เครื่องที่เลือก'} ไม่ใช่ ${listed.name}`);
         }
-        sameMeter.add(listed.mac + name); // only what the user confirmed
+        if (seen) sameMeter.add(listed.mac + name); // only what the user confirmed, and only a name that tells devices apart
       }
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
       const m: MeterEntry = listed && !off ? listed

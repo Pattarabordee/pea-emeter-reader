@@ -48,7 +48,7 @@ export async function listReads(): Promise<SavedRead[]> {
   const all = (await (await db()).getAll('history')) as SavedRead[];
   return all.reverse().map((r) => {
     const p = r.profile, guessed = p.kind === 'live' ? [] : p.columns.filter((c) => isGuess(c.unit)).map((c) => c.key);
-    return guessed.length ? { ...r, profile: { ...p, columns: p.columns.map((c) => (isGuess(c.unit) ? { ...c, unit: '' } : c)), noScale: guessed } } : r;
+    return guessed.length ? { ...r, profile: { ...p, columns: p.columns.map((c) => (isGuess(c.unit) ? { ...c, unit: '' } : c)), noScale: [...(p.noScale ?? []), ...guessed] } } : r;
   });
 }
 
