@@ -23,6 +23,7 @@ export function mountApp(root: HTMLElement): void {
   const main = el('main');
   const nav = el('nav', 'tabbar');
   root.append(appbar, main, nav);
+  main.addEventListener('wiped', () => location.reload());
 
   const hasBt = 'bluetooth' in navigator;
   if (!hasBt) {

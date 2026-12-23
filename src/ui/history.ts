@@ -4,9 +4,11 @@ import { EVENT_CODE, isEventCodeObis, OVER_V, UNDER_V } from '../profiles/events
 import { profileCsv, sapText } from '../export/profileFiles';
 import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
-import { deleteRead, listReads, saveRead, type SavedRead } from '../store/db';
+import { deleteRead, listPending, listReads, saveRead, wipe, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
 import { shared } from './live';
+
+declare const __BUILD__: string; // the version the app shows, from vite.config.ts
 
 const STALL_MS = 150_000; // no new rows for this long = the meter stopped answering, also after the client's own reconnects
 const EVENTS_PER_DAY = 60; // generous; the newest N entries are read, so a quiet meter just returns fewer
@@ -45,11 +47,35 @@ export function mountHistory(root: HTMLElement): void {
   const status = h('p'); status.className = 'status';
   const view = h('div');
   const list = h('div');
+  const backup = async () => {
+    const file = { app: __BUILD__, exportedAt: bangkokIso(Date.now()), reads: await listReads(), pending: await listPending() };
+    download(`emeter-backup_${file.exportedAt.slice(0, 16).replace('T', '_').replace(':', '')}.json`, JSON.stringify(file), 'application/json');
+  };
+  const clear = async (all: boolean) => {
+    const busy = () => {
+      if (!shared.client && !shared.busy) return false;
+      alert('หยุดเชื่อมต่อมิเตอร์และรอให้อ่านเสร็จก่อน แล้วจึงล้างข้อมูล');
+      return true;
+    };
+    if (busy()) return;
+    const reads = (await listReads()).length, unsent = (await listPending()).reduce((n, q) => n + q.rows.length, 0);
+    const count = `ข้อมูลที่อ่านไว้ ${reads} ชุด และแถวที่ยังไม่ส่งออก ${unsent} แถว`;
+    if (!confirm(all
+      ? `ล้างทุกอย่างในเครื่องนี้: รายชื่อมิเตอร์ รหัสผ่าน พิกัด ${count} ใช่ไหม? กู้คืนไม่ได้`
+      : `ล้างรหัสผ่านทุกมิเตอร์ในเครื่องนี้ใช่ไหม? ${count} ยังอยู่`)) return;
+    if (busy()) return;
+    await wipe(all);
+    root.dispatchEvent(new Event('wiped', { bubbles: true })); // the screens still hold the old data: the app reloads
+  };
+  const failed = (e: Error) => alert(`ทำไม่สำเร็จ (${e.message})`);
+  const wipeRow = h('div'); wipeRow.className = 'row';
+  wipeRow.append(btn('ล้างเฉพาะรหัสผ่าน', () => void clear(false).catch(failed)), btn('ล้างทุกอย่าง', () => void clear(true).catch(failed)));
   const pick = h('div'); pick.className = 'row';
   pick.append(h('span', 'ย้อนหลัง'), days, evBtn, loadBtn, allBtn);
   root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
     h('h3', 'ตรวจไฟรั่ว'), h('p', 'วัดให้ครบทั้ง 3 สภาพ โดยให้เจ้าของบ้านเป็นผู้ปลดโหลดและเมนเบรกเกอร์'), leakRow, status, view,
-    h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), list);
+    h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), btn('สำรองทั้งหมด (ไฟล์เดียว)', () => void backup().catch(failed)), list,
+    h('h3', 'ล้างข้อมูลในเครื่องนี้'), wipeRow);
 
   let reading = false; // a read may be going on with a saved one: deleting that would only bring it back
   const show = (r: SavedRead) => {

@@ -95,6 +95,26 @@ export async function getPending(mac: string): Promise<{ rows: Reading[][]; from
   return nums.length ? { rows, from: Math.min(...nums), to: Math.max(...nums) } : { rows };
 }
 
+/** Every queue with the key it is filed under, for the backup. */
+export async function listPending(): Promise<{ key: string; rows: Reading[][]; from?: number; to?: number }[]> {
+  const keys = (await (await db()).getAllKeys('pending')) as string[];
+  const all = await Promise.all(keys.map(async (key) => ({ key, ...(await getPending(key))! })));
+  return all.filter((q) => q.rows);
+}
+
+/** `all` empties every store; otherwise only the passwords go, also the ones that came with the meter list. */
+export async function wipe(all: boolean): Promise<void> {
+  const d = await db();
+  const names = all ? [...d.objectStoreNames] : ['passwords', 'meters'];
+  const tx = d.transaction(names, 'readwrite');
+  if (all) await Promise.all([...names.map((n) => tx.objectStore(n).clear()), tx.done]);
+  else {
+    const meters = tx.objectStore('meters');
+    const list: MeterEntry[] = await meters.getAll();
+    await Promise.all([tx.objectStore('passwords').clear(), ...list.map((m) => meters.put({ ...m, password: '' })), tx.done]);
+  }
+}
+
 /** Drops exactly these rows (what a saved file holds); anything queued since stays. */
 export async function removePending(mac: string, rows: Reading[][]): Promise<void> {
   const gone = new Set(rows.map((r) => JSON.stringify(r)));
