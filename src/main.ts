@@ -1,5 +1,7 @@
 import './styles.css';
+import { registerSW } from 'virtual:pwa-register';
 import { mountApp } from './ui/app';
+import { watchUpdates } from './ui/pwa';
 
 export const version = '0.0.0';
 
@@ -8,4 +10,7 @@ if (typeof navigator !== 'undefined') void navigator.storage?.persist?.().catch(
 
 // Guarded so the module is importable in non-DOM (node) tests.
 const app = typeof document !== 'undefined' ? document.getElementById('app') : null;
-if (app) mountApp(app);
+if (app) {
+  mountApp(app);
+  watchUpdates(app, registerSW);
+}

@@ -37,6 +37,9 @@ p { line-height: 1.45; }
 /* banner (e.g. no Web Bluetooth) */
 [role=alert] { background: #fff4f3; border: 1px solid #fecdca; color: #912018; border-radius: var(--radius); padding: .7rem .8rem; margin: .85rem; }
 
+/* app messages: a new version, ready offline */
+.banner { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--accent); border-radius: var(--radius); padding: .5rem .8rem; margin: .85rem; }
+
 /* controls */
 button, select, input {
   font-size: 1rem; font-family: inherit; padding: .62rem .8rem; border-radius: 10px;
