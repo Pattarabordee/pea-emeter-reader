@@ -6,6 +6,7 @@ const BASE = '/pea-emeter-reader/';
 export const pwa: Partial<VitePWAOptions> = {
   registerType: 'prompt', // an update must not reload the page in the middle of a read (src/ui/pwa.ts)
   includeAssets: ['icon.svg'],
+  workbox: { importScripts: ['sw-takeover.js'] },
   manifest: {
     name: 'PEA E-Meter Reader',
     short_name: 'E-Meter',

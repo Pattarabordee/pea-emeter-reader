@@ -1,4 +1,4 @@
-import { loadRowsPerDay, PROFILES, readProfile, type ProfileData } from '../profiles/history';
+import { loadRowsPerDay, PROFILES, readProfile, type ProfileData, TAIL } from '../profiles/history';
 import { getObjectList, judgeLeak, LEAK_STATES, readSnapshot, type LeakState } from '../profiles/inspect';
 import { EVENT_CODE, isEventCodeObis, OVER_V, UNDER_V } from '../profiles/events';
 import { profileCsv, sapText } from '../export/profileFiles';
@@ -6,7 +6,7 @@ import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
 import { deleteRead, listPending, listReads, saveRead, wipe, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
-import { CONNECTED, shared } from './live';
+import { CONNECTED, linkFree, shared } from './live';
 
 declare const __BUILD__: string; // the version the app shows, from vite.config.ts
 
@@ -55,7 +55,7 @@ export function mountHistory(root: HTMLElement): void {
   };
   const clear = async (all: boolean) => {
     const busy = () => {
-      if (!shared.client && !shared.busy) return false;
+      if (!shared.client && !shared.busy && !shared.linking) return false;
       alert('หยุดเชื่อมต่อมิเตอร์และรอให้อ่านเสร็จก่อน แล้วจึงล้างข้อมูล');
       return true;
     };
@@ -83,18 +83,18 @@ export function mountHistory(root: HTMLElement): void {
   let reading = false; // a read may be going on with a saved one: deleting that would only bring it back
   const show = (r: SavedRead) => {
     const p = r.profile;
-    const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`;
+    const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`, state = p.error ? '-incomplete' : unchecked(p) ? '-unchecked' : '';
     const actions = h('div'); actions.className = 'row';
-    actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
+    actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}${state}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
     if (p.kind === 'load') actions.append(btn('ดาวน์โหลดไฟล์ SAP', () => {
       const pea = /^\d{10}$/.test(r.name) ? r.name : prompt('เลข PEA ของมิเตอร์ (10 หลัก)', r.name)?.trim();
       if (!pea) return;
       const text = sapText(pea, p);
       if (!text) { alert('ข้อมูลนี้ไม่มีคอลัมน์ demand kW (1.0.1.27) จึงทำไฟล์ SAP ไม่ได้'); return; }
-      download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}.txt`, text, 'text/plain');
+      download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}${state}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
-    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
+    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless && p.rows.length >= TAIL ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
     if (unchecked(p)) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย'));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
@@ -115,9 +115,7 @@ export function mountHistory(root: HTMLElement): void {
     const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
     for (const b of buttons) b.disabled = true;
     // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
-    shared.waiting = true;
-    for (let i = 0; shared.busy && i < 2100; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
-    shared.waiting = false;
+    if (shared.busy) await linkFree((t) => { status.textContent = t; });
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
       status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน';

@@ -11,8 +11,8 @@ const load = (unit = 'kW'): ProfileData => ({
 
 describe('sapText', () => {
   it('writes LP General 0525 in Bangkok time, CRLF, 5 decimals, skipping rows without a clock', () => {
-    expect(sapText('6600433732', load())).toBe(
-      'kw\t\t\r\nPEA_Number \t\t6600433732\r\n20261109\t00:00\t0.87300\r\n20261109\t00:15\t0.91200\r\n');
+    expect(sapText('9900000002', load())).toBe(
+      'kw\t\t\r\nPEA_Number \t\t9900000002\r\n20261109\t00:00\t0.87300\r\n20261109\t00:15\t0.91200\r\n');
   });
 
   it('converts W to kW', () => {

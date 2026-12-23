@@ -46,7 +46,7 @@ const num = (d: DlmsData): number => {
 };
 
 const scale = (raw: number, scaler: number) => (scaler < 0 ? raw / 10 ** -scaler : raw * 10 ** scaler);
-// The PEA BLE-iMeter app divides voltage by 100 whatever the meter says. A GUNKUL meter (6600433046, 2026-11-08)
+// The PEA BLE-iMeter app divides voltage by 100 whatever the meter says. A GUNKUL meter (2026-11-08)
 // declared scaler -1 for raw 23437, i.e. 2343.7 V. So voltage uses -2 first, and falls back to the meter's own
 // scaler only when -2 gives an impossible LV voltage and the meter's scaler gives a sensible one.
 const PEA_VOLTAGE_SCALER = -2;
@@ -59,7 +59,7 @@ function pickScaler(key: string, raw: number, meterScaler: number): number {
   return meterScaler;
 }
 
-// The same GUNKUL family also declares current one decade too coarse: 6600433732 (2026-11-09) gave current raw 873
+// The same GUNKUL family also declares current one decade too coarse: one (2026-11-09) gave current raw 873
 // with scaler -2 (8.73 A) next to 229.51 V, 202.93 VA and 116.97 W; V x I x PF only matches P at 0.873 A.
 // So when voltage and apparent power are both read, pick the current decade that best fits I = S / V.
 function crossCheckCurrent(out: Reading[]): void {
@@ -75,7 +75,7 @@ function crossCheckCurrent(out: Reading[]): void {
   if (best.sc !== i.scaler && best.err < 0.3) { i.scaler = best.sc; i.value = scale(raw, best.sc); }
 }
 
-// Field read 2026-11-19, meter RE6500567727 (single-phase): the total registers 12.7.0, 1.7.0, 2.7.0 and 9.7.0 answered
+// Field read 2026-11-19, a single-phase meter: the total registers 12.7.0, 1.7.0, 2.7.0 and 9.7.0 answered
 // object-undefined while the phase-L1 current 31.7.0 read fine. So a refused total is retried as its phase-L1 register.
 const L1_FALLBACK: Record<string, string> = {
   voltage: '1.0.32.7.0.255', powerImport: '1.0.21.7.0.255', powerExport: '1.0.22.7.0.255', apparentPower: '1.0.29.7.0.255',

@@ -1,28 +1,29 @@
 import type { DlmsClient } from '../dlms/client';
-import { getCaptureObjects, getEntriesInUse } from '../dlms/profile';
+import { getEntriesInUse } from '../dlms/profile';
 import { appendPending, getProgress, setProgress } from '../store/db';
+import { scaledColumns } from './history';
 import { readRange } from './read';
-import { billingTemplate, eventTemplate, loadTemplate, verifyCapture, type ColumnSpec, type Reading } from './templates';
+import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Reading } from './templates';
 
 const BILLING = '1.0.98.1.0.255';
 const LOAD = '1.0.99.1.0.255';
 const PQ = '0.0.99.98.0.255';
 
-const resolve = async (client: DlmsClient, obis: string, tpl: ColumnSpec[]) =>
-  verifyCapture(tpl, await getCaptureObjects(client, obis));
-const full = async (client: DlmsClient, obis: string, cols: ColumnSpec[]) =>
-  readRange(client, obis, cols, 1, await getEntriesInUse(client, obis));
+const full = async (client: DlmsClient, obis: string, cols: ColumnSpec[], onUnchecked: () => void) =>
+  readRange(client, obis, cols, 1, await getEntriesInUse(client, obis), { onUnchecked });
 
 /** Mode A: Billing + PQ are snapshots re-read in full; Load is read as a delta since the stored marker. */
 export async function readBillingMode(client: DlmsClient, mac: string /* meterKey */, type: 1 | 3): Promise<{
-  billing: Reading[][]; pq: Reading[][]; loadAdded: Reading[][]; fullReread: boolean; nothingNew: boolean; layoutWarning: boolean;
+  billing: Reading[][]; pq: Reading[][]; loadAdded: Reading[][]; fullReread: boolean; nothingNew: boolean; layoutWarning: boolean; unchecked: boolean;
 }> {
-  const vb = await resolve(client, BILLING, billingTemplate(type));
-  const vp = await resolve(client, PQ, eventTemplate(type));
-  const vl = await resolve(client, LOAD, loadTemplate(type));
+  let unchecked = false;
+  const onUnchecked = () => { unchecked = true; };
+  const vb = await scaledColumns(client, BILLING, billingTemplate(type));
+  const vp = await scaledColumns(client, PQ, eventTemplate(type));
+  const vl = await scaledColumns(client, LOAD, loadTemplate(type));
   const layoutWarning = !vb.ok || !vp.ok || !vl.ok; // same rule as the legacy tabs
-  const billing = await full(client, BILLING, vb.columns);
-  const pq = await full(client, PQ, vp.columns);
+  const billing = await full(client, BILLING, vb.columns, onUnchecked);
+  const pq = await full(client, PQ, vp.columns, onUnchecked);
   const cols = vl.columns;
   const E = await getEntriesInUse(client, LOAD);
   const p = await getProgress(mac);
@@ -33,12 +34,12 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
     else if (E === p.lastEntry) nothingNew = true;
     else { from = p.lastEntry + 1; after = [row]; }
   }
-  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after });
+  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked });
   if (loadAdded.length) {
     await appendPending(mac, loadAdded, { from, to: E });
     const lastClock = loadAdded[loadAdded.length - 1][0].value;
     // an unreadable clock can't anchor the next delta check, so leave the marker alone and re-read next visit
     if (lastClock !== null) await setProgress(mac, { lastEntry: E, lastClock });
   }
-  return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning };
+  return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning, unchecked };
 }

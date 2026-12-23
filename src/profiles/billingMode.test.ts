@@ -107,6 +107,19 @@ describe('readBillingMode', () => {
     expect(r.layoutWarning).toBe(true);
   });
 
+  it('scales a register as the meter declares, as the history screen does', async () => {
+    const { client } = fake({ [BILLING]: 1, [PQ]: 0, [LOAD]: 0 });
+    const get = client.get.bind(client), energy = '1.0.1.8.0.255';
+    client.get = (async (c: number, obis: string, attr: number, a?: SelectiveAccess): Promise<DlmsData> => {
+      if (obis === energy && attr === 3) return { t: 'structure', v: [{ t: 'i8', v: -3 }, { t: 'enum', v: 30 }] } as DlmsData;
+      if (obis === BILLING && attr === 2) return { t: 'array', v: [{ t: 'structure', v: [{ t: 'null' }, { t: 'u32', v: 1234568 }] }] } as DlmsData;
+      return get(c, obis, attr, a);
+    }) as DlmsClient['get'];
+    const r = await readBillingMode(client, 'M-scale', 1);
+    expect(r.billing[0].find((x) => x.obis === energy)).toMatchObject({ value: 1234.568, unit: 'Wh', raw: 1234568 });
+    expect(r.unchecked).toBe(false);
+  });
+
   it('writes progress only after pending resolves', async () => {
     const mac = 'M-order';
     const order: string[] = [];

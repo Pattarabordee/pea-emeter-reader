@@ -56,7 +56,7 @@ describe('read24hVoltage', () => {
 
   it('returns no rows and no range GET when the profile is empty', async () => {
     const { client, calls } = fake({ entries: 0 });
-    expect(await read24hVoltage(client, 1)).toEqual({ rows: [], periodSec: 900 });
+    expect(await read24hVoltage(client, 1)).toEqual({ rows: [], periodSec: 900, unchecked: false });
     expect(calls.some((c) => c.access)).toBe(false);
   });
 

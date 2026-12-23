@@ -5,6 +5,19 @@ import { pwa } from '../vite.config';
 
 const file = (p: string) => readFileSync(new URL(p, import.meta.url));
 
+test('a new version takes over from the ones that cannot offer it, and waits for the press in the others', async () => {
+  expect(pwa.workbox?.importScripts).toEqual(['sw-takeover.js']);
+  const run = async (asks: boolean) => {
+    let install: (e: { waitUntil: (p: Promise<unknown>) => void }) => void = () => {}, done: Promise<unknown> = Promise.resolve(), skipped = false;
+    const self = { addEventListener: (_: string, f: typeof install) => { install = f; }, skipWaiting: async () => { skipped = true; } };
+    new Function('self', 'caches', file('../public/sw-takeover.js').toString())(self, { has: async () => asks });
+    install({ waitUntil: (p) => { done = p; } });
+    await done;
+    return skipped;
+  };
+  expect([await run(false), await run(true)]).toEqual([true, false]);
+});
+
 test('the app installs with a prompt, Thai, the page colour and PNG icons of the sizes it claims', () => {
   const m = pwa.manifest || undefined;
   expect(pwa.registerType).toBe('prompt');

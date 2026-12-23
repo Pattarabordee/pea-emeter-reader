@@ -57,7 +57,7 @@ export type Progress = { lastEntry: number; lastClock: number };
 type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][] };
 
 const byEntry = (e: PendingRec['entries']) => [...e].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
-const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.value]));
+const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.raw]));
 
 export async function getProgress(mac: string): Promise<Progress | undefined> {
   return (await db()).get('loadProgress', mac);

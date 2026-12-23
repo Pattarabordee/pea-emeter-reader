@@ -28,7 +28,7 @@ export async function readRange(
     return rows[0];
   };
   const same = (x: Reading[][], y: Reading[][]) => JSON.stringify(x) === JSON.stringify(y);
-  let last = opts?.after?.slice(-OVERLAP) ?? [], moved = 0;
+  let last = opts?.after?.slice(-OVERLAP) ?? [], moved = 0, restarts = 0;
   try {
     for (let from = fromEntry; from <= toEntry;) {
       const known = last.length && clockAt >= 0 && last[last.length - 1][clockAt].value != null ? last.slice(-Math.max(1, Math.min(OVERLAP, from - 1))) : [];
@@ -50,7 +50,7 @@ export async function readRange(
       }
       if (!stands) {
         const lost = from <= 2; // the last row read is gone from the buffer
-        if (++moved > MAX_MOVED || (lost && opts?.after)) throw new Error('profile: the rows do not go on from the last one read');
+        if (++moved > MAX_MOVED || (lost && (opts?.after || ++restarts > MAX_MOVED))) throw new Error('profile: the rows do not go on from the last one read');
         toEntry--;
         if (lost) { out.length = 0; last = []; from = 1; } else from--;
         continue;

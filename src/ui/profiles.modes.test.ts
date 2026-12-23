@@ -49,6 +49,36 @@ describe('fast read modes', () => {
     expect(root.querySelector('.status')!.textContent).not.toContain('คำเตือน');
   });
 
+  it('a file says which meter was read, also when another one is connected or none by then', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, unchecked: true });
+    m.getPending.mockResolvedValue(undefined);
+    m.read24hVoltage.mockResolvedValue({ rows: [[rd('clock', 0), rd('voltageL1Avg', 230)]], periodSec: 900, unchecked: false });
+    for (const [button, later] of [['จดบิล (เร็ว)', { name: 'B', mac: 'BB', type: 1 }], ['แรงดัน 24 ชม.', undefined]] as const) {
+      shared.meter = { name: 'M', mac: 'AA:BB', type: 1, descriptor: 'd' } as never;
+      btn(root, button).click();
+      await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+      shared.meter = later as never;
+      m.download.mockClear();
+      btn(root, 'ส่งออกไฟล์').click();
+      await vi.waitFor(() => expect(m.download).toHaveBeenCalled());
+      expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_/);
+      expect(m.download.mock.calls[0][1]).toContain('AA:BB');
+      expect(m.download.mock.calls[0][1]).not.toContain('"BB"');
+    }
+    expect(m.download.mock.calls[0][1]).toContain('"M"');
+  });
+
+  it('a press while the live poll holds the link waits its turn instead of being dropped', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false });
+    m.getPending.mockResolvedValue(undefined);
+    shared.busy = true;
+    btn(root, 'จดบิล (เร็ว)').click();
+    expect(root.querySelector('.status')!.textContent).toContain('รอ');
+    expect(m.readBillingMode).not.toHaveBeenCalled();
+    shared.busy = false;
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledTimes(1));
+  });
+
   const offList = (name: string) => { shared.meter = { name, mac: '', type: 1, descriptor: 'd', password: 'secret' } as never; };
   const read = { billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false };
 

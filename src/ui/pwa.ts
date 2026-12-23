@@ -17,14 +17,16 @@ export function watchUpdates(root: HTMLElement, register: Register, reload: () =
     root.prepend(box);
     return { box, msg };
   };
-  const inUse = () => !!shared.client || shared.busy; // a reload would cut the read
+  const inUse = () => !!shared.client || shared.busy || !!shared.linking; // a reload would cut the read
   let asked = false, swapped = false, news: HTMLElement | undefined, offline = false;
   const offer = () => {
     if (news) return;
     const b = banner('มีรุ่นใหม่', 'อัปเดต', () => {
       if (inUse()) { b.msg.textContent = 'หยุดเชื่อมต่อและรอให้อ่านเสร็จก่อน แล้วกดอัปเดตอีกครั้ง'; return; }
       asked = true;
-      if (swapped) reload(); else void update();
+      if (swapped) { reload(); return; }
+      void update();
+      setTimeout(() => { if (!inUse()) reload(); }, 3000); // on the very first visit the page is not told of the swap
     });
     news = b.box;
   };

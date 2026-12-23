@@ -36,6 +36,21 @@ export async function scalerUnitOf(client: DlmsClient, classId: number, obis: st
   }
 }
 
+/** A profile's columns as this meter captures them, each scaled as the meter declares. ok = the layout is the template's. */
+export async function scaledColumns(client: DlmsClient, obis: string, template: ColumnSpec[]): Promise<{ ok: boolean; columns: ColumnSpec[] }> {
+  const objects = await getCaptureObjects(client, obis);
+  const { ok, columns } = verifyCapture(template, objects), cols = [...columns];
+  for (const [i, c] of cols.entries()) {
+    if (c.kind === 'datetime') continue;
+    // Voltage registers (1.0.{12,32,52,72}.x) are x0.01 on PEA meters whatever the meter declares (field: logs
+    // showed 2129 V for 212.9 V with the meter's own scaler). Force -2 V; other columns take their scaler_unit.
+    if (/^1\.\d+\.(12|32|52|72)\.\d+\.\d+\.255$/.test(c.obis)) { cols[i] = { ...c, scaler: -2, unit: 'V' }; continue; }
+    const su = await scalerUnitOf(client, objects[i]?.classId ?? 0, c.obis);
+    if (su) cols[i] = { ...c, scaler: su.scaler, unit: su.unit || c.unit };
+  }
+  return { ok, columns: cols };
+}
+
 /** Rows per day of the load profile (capture period; 15 min when unreadable). */
 export async function loadRowsPerDay(client: DlmsClient): Promise<number> {
   const period = await getCapturePeriod(client, PROFILES.load.obis).catch((e) => { if (client.lost) throw e; return 900; });
@@ -46,7 +61,7 @@ export async function loadRowsPerDay(client: DlmsClient): Promise<number> {
  *  content: the first wanted row must be among the saved ones, and the last saved row must stand as many entries later
  *  as it does in the saved read. Only gapless reads qualify: a hole would make that count wrong. Equal events, also in
  *  pairs, can come again later, so the last TAIL saved rows are compared; with fewer than that still in the meter, reading again costs little. */
-const TAIL = 25;
+export const TAIL = 25;
 async function resumePoint(partials: ProfileData[], from: number, entries: number,
   read: (entry: number, count: number) => Promise<{ read: Reading[]; cells: ProfileData['rows'][0] }[]>) {
   const [first] = await read(from, 1), text = JSON.stringify(first?.cells);
@@ -74,16 +89,7 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
   const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [], gapless: true };
   try {
     out.periodSec = await getCapturePeriod(client, obis).catch((e) => { if (client.lost) throw e; return 0; });
-    const objects = await getCaptureObjects(client, obis);
-    const cols: ColumnSpec[] = verifyCapture(template(type), objects).columns;
-    for (const [i, c] of cols.entries()) {
-      if (c.kind === 'datetime') continue;
-      // Voltage registers (1.0.{12,32,52,72}.x) are x0.01 on PEA meters whatever the meter declares (field: logs
-      // showed 2129 V for 212.9 V with the meter's own scaler). Force -2 V; other columns take their scaler_unit.
-      if (/^1\.\d+\.(12|32|52|72)\.\d+\.\d+\.255$/.test(c.obis)) { cols[i] = { ...c, scaler: -2, unit: 'V' }; continue; }
-      const su = await scalerUnitOf(client, objects[i]?.classId ?? 0, c.obis);
-      if (su) cols[i] = { ...c, scaler: su.scaler, unit: su.unit || c.unit };
-    }
+    const cols = (await scaledColumns(client, obis, template(type))).columns;
     const clockAt = cols.findIndex((c) => c.kind === 'datetime');
     out.columns = cols.filter((_, i) => i !== clockAt).map((c) => ({ key: c.key, obis: c.obis, unit: c.unit, scaler: c.scaler }));
     const shape = (rows: Reading[][]) => rows.map((r) => [clockAt >= 0 ? r[clockAt].value : null, ...r.filter((_, i) => i !== clockAt).map((x) => x.value)]);

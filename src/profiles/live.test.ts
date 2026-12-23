@@ -39,7 +39,7 @@ describe('readLive', () => {
   });
 
   it('voltage follows the PEA app (x0.01) when the meter declares the wrong scaler', async () => {
-    // Field read, GUNKUL 6600433046: raw 23437 with declared scaler -1 would be 2343.7 V.
+    // Field read, GUNKUL: raw 23437 with declared scaler -1 would be 2343.7 V.
     const { client } = fake({ '1.0.12.7.0.255': { value: { t: 'u16', v: 23437 }, su: su(-1, 35) } });
     const r = (await readLive(client, 1))[0];
     expect(r).toMatchObject({ raw: 23437, scaler: -2, unit: 'V' });
@@ -53,7 +53,7 @@ describe('readLive', () => {
     expect(r.value).toBeCloseTo(230.1, 10);
   });
 
-  it('corrects a current scaler that is one decade off, using V and VA (field read 6600433732)', async () => {
+  it('corrects a current scaler that is one decade off, using V and VA (field read)', async () => {
     const { client } = fake({
       '1.0.12.7.0.255': { value: { t: 'u16', v: 22951 }, su: su(-2, 35) },
       '1.0.31.7.0.255': { value: { t: 'u32', v: 873 }, su: su(-2, 33) }, // meter says 8.73 A
@@ -84,7 +84,7 @@ describe('readLive', () => {
   });
 
   it('falls back to the phase-L1 register when the meter has no total, and asks for it directly next time', async () => {
-    // Field read RE6500567727: 12.7.0 and 9.7.0 answered object-undefined.
+    // Field read RE9900000001: 12.7.0 and 9.7.0 answered object-undefined.
     const { client, calls } = fake({
       '1.0.32.7.0.255': { value: { t: 'u16', v: 23110 }, su: su(-2, 35) },
       '1.0.29.7.0.255': { value: { t: 'u32', v: 27900 }, su: su(-2, 28) },
@@ -101,7 +101,7 @@ describe('readLive', () => {
   });
 
   it('computes apparent power as V x I, flagged, when the meter has no such register', async () => {
-    // Field read RE6500567727: 233 V, 1.21 A, and neither 9.7.0 nor 29.7.0.
+    // Field read RE9900000001: 233 V, 1.21 A, and neither 9.7.0 nor 29.7.0.
     const { client } = fake({
       '1.0.32.7.0.255': { value: { t: 'u16', v: 23300 }, su: su(-2, 35) },
       '1.0.31.7.0.255': { value: { t: 'u32', v: 121 }, su: su(-2, 33) },

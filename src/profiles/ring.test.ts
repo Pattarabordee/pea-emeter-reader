@@ -133,7 +133,7 @@ describe('reading a ring buffer', () => {
       }
     }
     // not vacuous: the buffer moves here far more often than every 15 minutes, so many reads rightly end in an error
-    expect(done).toBeGreaterThan(250);
+    expect(done).toBeGreaterThan(200);
     expect(resumed).toBeGreaterThan(20);
   });
 });

@@ -36,8 +36,8 @@ describe('BleTransport resend', () => {
 
 describe('advertisedNames', () => {
   it('adds the RE-prefixed form of a bare serial and keeps other names as they are', () => {
-    expect(advertisedNames(['6500567727'])).toEqual(['6500567727', 'RE6500567727', 'GK006500567727']);
-    expect(advertisedNames(['RE6500567727', '6500567727'])).toEqual(['RE6500567727', '6500567727', 'GK006500567727']);
+    expect(advertisedNames(['9900000001'])).toEqual(['9900000001', 'RE9900000001', 'GK009900000001']);
+    expect(advertisedNames(['RE9900000001', '9900000001'])).toEqual(['RE9900000001', '9900000001', 'GK009900000001']);
     expect(advertisedNames(['Meter A'])).toEqual(['Meter A']);
   });
 });

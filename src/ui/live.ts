@@ -1,3 +1,4 @@
+import { bangkokIso } from '../export/format';
 import { DlmsClient } from '../dlms/client';
 import { connectMeter, type BleTransport } from '../ble/transport';
 import { readLive } from '../profiles/live';
@@ -14,6 +15,13 @@ const OPEN_TIMEOUT_MS = 100_000; // SNRM + AARQ, with the same room
 const INTERVAL_MS = 2_000;
 export const CONNECTED = 'emeter.connected'; // localStorage: a meter has connected here (outlives a password wipe)
 
+const LABEL: Record<string, string> = {
+  clock: 'เวลา', status: 'สถานะ', eventCode: 'รหัสเหตุการณ์', alarm1: 'แจ้งเตือน 1', alarm2: 'แจ้งเตือน 2',
+  kwhImport: 'หน่วยรับไฟ', kwhExport: 'หน่วยจ่ายไฟ', kwhAbsolute: 'หน่วยรวม', kwhNet: 'หน่วยสุทธิ',
+  maxDemandImport: 'ความต้องการสูงสุด (รับ)', maxDemandExport: 'ความต้องการสูงสุด (จ่าย)', demandImport: 'ความต้องการ (รับ)', demandExport: 'ความต้องการ (จ่าย)',
+};
+const label = (key: string) => LABEL[key] ?? key.replace(/^voltageL(\d)(Min|Avg)?$/, (_, l, k) => `แรงดัน L${l}${k === 'Min' ? ' ต่ำสุด' : k === 'Avg' ? ' เฉลี่ย' : ''}`);
+
 /** Pure: value+unit, OBIS and raw per row. A missing reading shows "—", never 0. */
 export function renderReadings(el: HTMLElement, readings: Reading[]): void {
   const table = document.createElement('table');
@@ -22,9 +30,9 @@ export function renderReadings(el: HTMLElement, readings: Reading[]): void {
   for (const r of readings) {
     const tr = document.createElement('tr');
     if (r.missing) tr.className = 'missing';
-    const val = r.missing || r.value === null ? '—' : `${r.value}${r.unit ? ' ' + r.unit : ''}`;
+    const val = r.missing || r.value === null ? '—' : r.key === 'clock' ? bangkokIso(r.value).slice(0, 19).replace('T', ' ') : `${r.value}${r.unit ? ' ' + r.unit : ''}`;
     const raw = r.missing || r.raw === null ? '—' : String(r.raw);
-    for (const t of [r.key, val, r.obis, raw]) tr.appendChild(document.createElement('td')).textContent = t;
+    for (const t of [label(r.key), val, r.obis, raw]) tr.appendChild(document.createElement('td')).textContent = t;
     body.appendChild(tr);
   }
   table.appendChild(body);
@@ -47,9 +55,17 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElemen
 
 /** The one connected link, shared with the stored-data screens. `busy` serialises GETs: the Live poll skips a tick while a profile read runs, or is `waiting` to. */
 export const shared: {
-  client?: DlmsClient; meter?: MeterEntry; busy: boolean; waiting?: boolean; end?: (msg: string) => Promise<void>;
+  client?: DlmsClient; meter?: MeterEntry; busy: boolean; waiting?: boolean; linking?: boolean; // linking = from pressing connect until connected or given up
+  end?: (msg: string) => Promise<void>;
   pick?: (mac: string, label: string, phase?: string) => boolean; // select a meter by MAC (from the map), adding it when it isn't in the imported list
 } = { busy: false };
+
+/** Waits for the read that holds the link (mostly the Live poll) to end. False = it still holds it after 210 s. */
+export async function linkFree(say: (text: string) => void): Promise<boolean> {
+  for (let i = 0; shared.busy && i < 2100; i++) { shared.waiting = true; say('รอการอ่านค่าสดจบรอบ…'); await new Promise((r) => setTimeout(r, 100)); }
+  shared.waiting = false;
+  return !shared.busy;
+}
 
 /** The way in, for someone who has not read a meter with this device yet. */
 function howTo(): HTMLDetailsElement {
@@ -146,7 +162,7 @@ export function mountLive(root: HTMLElement): void {
     timer = undefined;
     const s = session;
     session = undefined;
-    shared.client = undefined; shared.meter = undefined;
+    shared.client = undefined; shared.meter = undefined; shared.linking = false;
     if (s) {
       s.client.closed = true;
       try { await withTimeout(s.client.release(), 'release'); } catch { /* link may already be gone */ }
@@ -178,7 +194,7 @@ export function mountLive(root: HTMLElement): void {
     if (!offList.checked && !listed) { status.textContent = 'นำเข้าไฟล์รายชื่อแล้วเลือกมิเตอร์ก่อน หรือติ๊ก "มิเตอร์นอกรายชื่อ"'; return; }
     pw.value = pw.value.trim(); // a pasted password often carries a trailing space or newline
     if (!pw.value) { pw.hidden = false; status.textContent = 'ใส่รหัสผ่านมิเตอร์ก่อน'; return; }
-    connect.disabled = true; stop.disabled = false;
+    connect.disabled = true; stop.disabled = false; shared.linking = true;
     const mine = ++attempt;
     status.textContent = 'กำลังเชื่อมต่อ… เลือกมิเตอร์ในหน้าต่าง Bluetooth';
     try {
@@ -190,6 +206,13 @@ export function mountLive(root: HTMLElement): void {
         throw new Error(`ไม่ได้เลือก ${names.join(' / ')}: ถ้ารายการว่าง กด "เชื่อมต่อ" อีกครั้งเพื่อแสดงมิเตอร์ทั้งหมด`);
       });
       if (mine !== attempt) { transport.disconnect(); return; }
+      const digits = (s?: string) => s?.match(/\d{8,}/)?.[0];
+      const seen = digits(name), wanted = listed && !offList.checked ? [listed.name, serials.get(listed.mac)].map(digits).filter((s): s is string => !!s) : [];
+      if (seen && wanted.length && !wanted.some((w) => seen.endsWith(w) || w.endsWith(seen))
+        && !confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
+        transport.disconnect();
+        throw new Error(`ยกเลิก: ${name} ไม่ใช่ ${listed!.name}`);
+      }
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
       const m: MeterEntry = listed && !offList.checked ? listed
         : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: pw.value, type: Number(typeSel.value) as 1 | 3, descriptor: 'นอกรายชื่อ (สแกน)' };
@@ -209,7 +232,7 @@ export function mountLive(root: HTMLElement): void {
       session = { transport, client };
       await withTimeout(client.open(), 'associate', OPEN_TIMEOUT_MS);
       if (mine !== attempt) return;
-      shared.client = client; shared.meter = m;
+      shared.client = client; shared.meter = m; shared.linking = false;
       localStorage.setItem(CONNECTED, '1');
       help.open = false;
       if (m.mac) await setPassword(m.mac, pw.value); // only a password that worked is persisted; off-list has no stable key

@@ -41,6 +41,17 @@ describe('installed app', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a connection being set up alone, and reloads on a first visit too, where no swap is reported', () => {
+    vi.useFakeTimers();
+    sw.onNeedRefresh();
+    shared.linking = true; press('อัปเดต');
+    expect(update).not.toHaveBeenCalled();
+    shared.linking = false; press('อัปเดต');
+    vi.advanceTimersByTime(3000);
+    expect(reload).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it('says once that it now works offline', () => {
     sw.onOfflineReady();
     sw.onOfflineReady();

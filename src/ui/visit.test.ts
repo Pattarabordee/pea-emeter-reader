@@ -325,3 +325,20 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.log.aarqs).toBe(1);
   });
 });
+
+describe('another meter than the one selected', () => {
+  it('asks before filing the readings under the selected one', async () => {
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    const v = await visit({ name: 'GK009900000077' });
+    vi.unstubAllGlobals();
+    expect(v.text(v.live)).toContain('ไม่ได้เลือก'); // the chooser only lists the selected meter at first
+    vi.stubGlobal('confirm', ask);
+    v.press(v.live, 'เชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.unstubAllGlobals();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(v.text(v.live)).toContain('ยกเลิก');
+    expect(v.log.gets).toBe(0);
+  });
+});
