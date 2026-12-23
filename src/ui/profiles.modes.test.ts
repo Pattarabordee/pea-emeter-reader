@@ -174,7 +174,7 @@ describe('fast read modes', () => {
     expect(root.textContent).toContain('แล้ว: PQ 1 แถว');
     expect(root.textContent).toContain('บันทึกบิลลงเครื่องไม่ได้ (full)');
     btn(root, 'ดาวน์โหลดบิล (CSV)').click();
-    expect(m.download.mock.calls[0][0]).toBe('billing-M.csv');
+    expect(m.download.mock.calls[0][0]).toMatch(/^billing-M-\d{12}-unchecked\.csv$/);
     expect(m.download.mock.calls[0][1]).toContain(',7');
     m.readBillingMode.mockReset();
   });

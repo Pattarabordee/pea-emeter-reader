@@ -149,14 +149,15 @@ export function mountProfiles(root: HTMLElement): void {
     line.append(ok);
     const names: string[] = [];
     const keep = async (what: string, profile: ProfileData) => {
+      const at = bangkokIso(Date.now()).slice(0, 16).replace(/\D/g, '');
       try {
         await saveRead({ at: Date.now(), mac: src.mac, name: src.name, profile });
         names.push(`${what} ${profile.rows.length} แถว`);
         ok.textContent = `เก็บไว้ที่หน้า ย้อนหลัง แล้ว: ${names.join(', ')}`;
         shared.saved?.();
       } catch (e) { // its own file at once: the export button comes only after the whole read
-        line.append(h('p', `บันทึก${what}ลงเครื่องไม่ได้ (${(e as Error).message}) ให้ดาวน์โหลดก่อนปิดหน้านี้`),
-          Object.assign(h('button', `ดาวน์โหลด${what} (CSV)`), { onclick: () => download(`${profile.kind}-${src.name}.csv`, profileCsv(profile), 'text/csv;charset=utf-8') }));
+        line.append(h('p', `บันทึก${what}ลงเครื่องไม่ได้ (${(e as Error).message}) ให้ดาวน์โหลดก่อนอ่านใหม่หรือปิดหน้านี้`),
+          Object.assign(h('button', `ดาวน์โหลด${what} (CSV)`), { onclick: () => download(`${profile.kind}-${src.name}-${at}${profile.gapless ? '' : '-unchecked'}.csv`, profileCsv(profile), 'text/csv;charset=utf-8') }));
       }
     };
     return { line, keep };
