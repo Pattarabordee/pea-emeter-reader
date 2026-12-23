@@ -17,6 +17,7 @@ export type ProfileColumn = { key: string; obis: string; unit: string; scaler: n
 export type ProfileData = {
   kind: ProfileKind | 'live'; note?: string; obis: string; error?: string; periodSec: number; entries: number;
   columns: ProfileColumn[]; rows: (number | null)[][]; // rows[i][0] = epoch ms, then one cell per column
+  gapless?: true; // read with every request checked against the row before it; missing on reads saved by older versions
 };
 
 /** scaler_unit of a captured register: class 3/4 attr 3, class 5 (demand register) attr 4. Null when unreadable. */
@@ -44,18 +45,21 @@ export async function loadRowsPerDay(client: DlmsClient): Promise<number> {
 /** Where a cut-off read goes on. Entry numbers move when a full buffer drops its oldest rows, so the place is found by
  *  content: the first wanted row must be among the saved ones, and the last saved row must stand as many entries later
  *  as it does in the saved read (rows are saved without gaps). Both are compared whole, clock and values.
- *  The count says nothing about saved rows from before the first wanted one: a time gap there refuses the saved read. */
-async function resumePoint(partials: ProfileData[], from: number, entries: number, periodSec: number,
+ *  The count says nothing about saved rows from before the first wanted one. Those are trusted when the read was gapless;
+ *  an older load profile must show no time gap there, and older events and bills, which come at any time, are refused. */
+async function resumePoint(partials: ProfileData[], from: number, entries: number, { kind, periodSec }: ProfileData,
   row: (entry: number) => Promise<{ read: Reading[]; cells: ProfileData['rows'][0] } | undefined>) {
   const first = await row(from);
   if (first?.cells[0] == null) return undefined; // no clock: nothing to recognise a row by
-  for (const { rows } of partials) {
-    const at = rows.findIndex((r) => JSON.stringify(r) === JSON.stringify(first.cells));
+  for (const { rows, gapless } of partials) {
+    const same = rows.flatMap((r, i) => (JSON.stringify(r) === JSON.stringify(first.cells) ? [i] : []));
+    if (same.length !== 1) continue; // not there, or equal events: no telling which one this is
+    const at = same[0];
     const last = from + rows.length - 1 - at;
-    if (at < 0 || last > entries || rows[rows.length - 1][0] == null) continue;
-    if (rows.slice(0, at).some((r, i) => r[0] == null || rows[i + 1][0]! - r[0] > (periodSec || 900) * 1000)) continue;
+    if (last > entries || rows[rows.length - 1][0] == null) continue;
+    if (rows.slice(0, at).some((r, i) => r[0] == null || (!gapless && (kind !== 'load' || rows[i + 1][0]! - r[0] > (periodSec || 900) * 1000)))) continue;
     const end = last === from ? first : await row(last);
-    if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read };
+    if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read, gapless: gapless || !at };
   }
   return undefined;
 }
@@ -69,7 +73,7 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
   onRows?: (n: number, total: number, partial: ProfileData) => void, partials: ProfileData[] = []): Promise<ProfileData> {
   // A 'log' has no template: verifyCapture derives its columns from the meter's own capture_objects.
   const { obis, template } = kind === 'log' ? { obis: logObis, template: (): ColumnSpec[] => [] } : PROFILES[kind];
-  const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [] };
+  const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [], gapless: true };
   try {
     out.periodSec = await getCapturePeriod(client, obis).catch((e) => { if (client.lost) throw e; return 0; });
     const objects = await getCaptureObjects(client, obis);
@@ -94,12 +98,14 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
         const read = decodeRow(rows[0]?.t === 'structure' ? rows[0].v : [], cols);
         return rows.length === 1 ? { read, cells: shape([read])[0] } : undefined;
       };
-      const had = fits.length ? await resumePoint(fits, from, out.entries, out.periodSec, row).catch((e) => { if (client.lost) throw e; return undefined; }) : undefined;
+      const had = fits.length ? await resumePoint(fits, from, out.entries, out, row).catch((e) => { if (client.lost) throw e; return undefined; }) : undefined;
       const kept = had?.rows ?? [], start = had?.next ?? from, want = kept.length + out.entries - start + 1;
       out.rows = kept;
+      if (had && !had.gapless) delete out.gapless;
       if (had) onRows?.(kept.length, want, out);
       const rows = await readRange(client, obis, cols, start, out.entries, {
         after: had?.after,
+        onUnchecked: () => { delete out.gapless; },
         onChunk: (n, soFar) => { out.rows = [...kept, ...shape(soFar)]; onRows?.(kept.length + n, want, out); },
       });
       out.rows = [...kept, ...shape(rows)];

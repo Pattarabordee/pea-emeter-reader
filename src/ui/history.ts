@@ -65,7 +65,7 @@ export function mountHistory(root: HTMLElement): void {
       download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
-    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'load' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
+    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind !== 'live' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };
@@ -126,8 +126,8 @@ export function mountHistory(root: HTMLElement): void {
       last = start;
       status.textContent = `กำลังเตรียมอ่าน ${name}…`;
       const known = m.mac || /\d{8}/.test(m.name); // an off-list meter without its number in the name could be any meter
-      cutOff = kind !== 'load' || !known ? [] : (await listReads().catch(() => []))
-        .filter((r) => r.profile.kind === 'load' && r.profile.error && r.profile.rows.length && r.mac === m.mac && r.name === m.name)
+      cutOff = !known ? [] : (await listReads().catch(() => []))
+        .filter((r) => r.profile.kind === kind && r.profile.error && r.profile.rows.length && r.mac === m.mac && r.name === m.name)
         .sort((a, b) => b.profile.rows.length - a.profile.rows.length);
       const p = await readProfile(c, kind, m.type, max, obis, (got, total, part) => {
         if (stopped) return;

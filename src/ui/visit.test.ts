@@ -119,22 +119,24 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(r.profile.rows.every((x, i, a) => !i || x[0]! - a[i - 1][0]! === 900_000)).toBe(true);
   });
 
-  describe('goes on with a load profile that was cut off', () => {
+  describe('goes on with a read that was cut off', () => {
     const LOAD_BUTTON = 'กราฟแรงดัน + ไฟล์ SAP';
+    const sizes = (r: SavedRead[]) => r.map((x) => x.profile.rows.length);
     /** 100 of 300 rows, then the meter is gone; `between` happens before the second visit's Connect. */
-    async function twice(between: (state: { dropped: number; asked: (n: number) => 'cut' | void }, cut: SavedRead) => unknown) {
+    async function twice(between: (state: { dropped: number; asked: (n: number) => 'cut' | void }, cut: SavedRead) => unknown, obis = LOAD, button = LOAD_BUTTON) {
       const state = { dropped: 0, asked: (_: number): 'cut' | void => {} }, rowsAsked: number[] = [];
       let gone = false, buffers = 0;
-      const v = await visit({ rows: { [LOAD]: 300 }, dropped: () => state.dropped, fault: (_, obis, attr) => {
-        if (obis === LOAD && attr === 2) { rowsAsked.push(1); if (++buffers === 5 || state.asked(rowsAsked.length) === 'cut') gone = true; }
+      const v = await visit({ rows: { '1.0.98.1.0.255': 6, '0.0.99.98.0.255': 6, [LOAD]: 6, '0.0.99.98.1.255': 6, [obis]: 300 }, dropped: () => state.dropped, fault: (_, asked, attr) => {
+        if (asked === obis && attr === 2) { rowsAsked.push(1); if (++buffers === 5 || state.asked(rowsAsked.length) === 'cut') gone = true; }
         return gone ? 'drop' : undefined;
       } });
-      const [cut] = await v.read(LOAD_BUTTON);
+      const read = async () => (await v.read(button)).filter((r) => r.profile.obis === obis);
+      const [cut] = await read();
       expect(cut.profile.rows).toHaveLength(100);
       gone = false; rowsAsked.length = 0; await between(state, cut);
       v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000);
-      const reads = await v.read(LOAD_BUTTON), gets = rowsAsked.length;
-      const again = async () => { gone = false; state.asked = () => {}; v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000); return v.read(LOAD_BUTTON); };
+      const reads = await read(), gets = rowsAsked.length;
+      const again = async () => { gone = false; state.asked = () => {}; v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000); return read(); };
       return { cut, reads, gets: () => gets, again };
     }
     const gapless = (r: SavedRead) => r.profile.rows.every((x, i, a) => !i || x[0]! - a[i - 1][0]! === 900_000);
@@ -173,8 +175,46 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     });
 
     it('does not complete saved rows that have a hole before the first row it can check', async () => {
-      const { reads } = await twice((s, cut) => { s.dropped = 30; return change(cut, (rows) => { rows.splice(10, 1); }); });
+      const { reads } = await twice((s, cut) => { s.dropped = 30; delete cut.profile.gapless; return change(cut, (rows) => { rows.splice(10, 1); }); });
       expect(reads.map((r) => r.profile.rows.length)).toEqual([300, 99]);
+    });
+
+    for (const [what, obis, button] of [['the event log', '0.0.99.98.0.255', 'log แรงดันตก'], ['the bills', '1.0.98.1.0.255', 'เก็บครบทุกชุด'], ['another log', '0.0.99.98.1.255', 'เก็บครบทุกชุด']]) {
+      it(`goes on with ${what} too, although old rows were dropped`, async () => {
+        const { cut, reads, gets } = await twice((s) => { s.dropped = 7; }, obis, button);
+        expect(reads.map((r) => [r.id, r.profile.rows.length, r.profile.error])).toEqual([[cut.id, 307, undefined]]);
+        expect(gapless(reads[0])).toBe(true);
+        expect(gets()).toBe(2 + 9); // the place, then 207 rows
+      });
+
+      it(`reads ${what} again when an older version saved it and rows before the checked one can't be trusted`, async () => {
+        const { reads } = await twice((s, cut) => { s.dropped = 7; delete cut.profile.gapless; return change(cut, () => {}); }, obis, button);
+        expect(sizes(reads)).toEqual([300, 100]);
+      });
+    }
+
+    it('keeps the gapless mark when it goes on with a gapless read', async () => {
+      expect((await twice((s) => { s.dropped = 7; })).reads[0].profile.gapless).toBe(true);
+    });
+
+    it('does not mark a read gapless that was built on an unmarked one', async () => {
+      const old = await twice((s, cut) => { s.dropped = 7; delete cut.profile.gapless; return change(cut, () => {}); });
+      expect(old.reads.map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[307, undefined]]);
+    });
+
+    it('marks no read gapless when the meter gives one row per answer', async () => {
+      const v = await visit({ maxRows: 1, rows: { [LOAD]: 30 } });
+      expect((await v.read(LOAD_BUTTON)).map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[30, undefined]]);
+    });
+
+    it('reads events again when equal ones make the place unclear', async () => {
+      const { reads } = await twice((_, cut) => change(cut, (rows) => { rows[1] = [...rows[0]]; }), '0.0.99.98.0.255', 'log แรงดันตก');
+      expect(sizes(reads)).toEqual([300, 100]);
+    });
+
+    it('takes a power cut in a gapless load profile for what it is', async () => {
+      const { reads } = await twice((s, cut) => { s.dropped = 30; return change(cut, (rows) => { rows.splice(10, 1); }); });
+      expect(sizes(reads)).toEqual([329]);
     });
 
     it('loses no row when the buffer moves between finding the place and reading on', async () => {
