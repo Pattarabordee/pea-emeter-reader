@@ -26,12 +26,19 @@ function fake(total: number, rejectSelective = false) {
 const vals = (r: Awaited<ReturnType<typeof readRange>>) => r.map((x) => x[0].value);
 
 describe('readRange', () => {
-  it('reads 250 rows in 3 GETs of 100/100/50', async () => {
-    const { client, calls } = fake(250);
-    const r = await readRange(client, OBIS, cols, 1, 250);
-    expect(r).toHaveLength(250);
-    expect(vals(r)[249]).toBe(250);
-    expect(calls.map((c) => c.access && c.access.kind === 'by-entry' ? c.access.toEntry - c.access.fromEntry + 1 : -1)).toEqual([100, 100, 50]);
+  it('reads 60 rows in 3 GETs of 25/25/10', async () => {
+    const { client, calls } = fake(60);
+    const r = await readRange(client, OBIS, cols, 1, 60);
+    expect(r).toHaveLength(60);
+    expect(vals(r)[59]).toBe(60);
+    expect(calls.map((c) => c.access && c.access.kind === 'by-entry' ? c.access.toEntry - c.access.fromEntry + 1 : -1)).toEqual([25, 25, 10]);
+  });
+
+  it('goes on from the last row it got when the meter caps an answer, and never takes an empty one for the end', async () => {
+    const capped = (cap: number) => ({ get: async (_c: number, _o: string, _a: number, a: { fromEntry: number; toEntry: number }) =>
+      ({ t: 'array', v: all(60).slice(a.fromEntry - 1, Math.min(a.toEntry, a.fromEntry - 1 + cap)) }) }) as unknown as DlmsClient;
+    expect(vals(await readRange(capped(7), OBIS, cols, 1, 60))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
+    await expect(readRange(capped(0), OBIS, cols, 1, 60)).rejects.toThrow(/no rows/);
   });
 
   it('returns [] with no GET when toEntry < fromEntry', async () => {

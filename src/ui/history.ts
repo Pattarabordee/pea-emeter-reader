@@ -83,7 +83,9 @@ export function mountHistory(root: HTMLElement): void {
     const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
     for (const b of buttons) b.disabled = true;
     // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
-    for (let i = 0; shared.busy && i < 300; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
+    shared.waiting = true;
+    for (let i = 0; shared.busy && i < 1200; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
+    shared.waiting = false;
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
       status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน';
@@ -131,11 +133,15 @@ export function mountHistory(root: HTMLElement): void {
       if (p.error) carryOn(p.error); else failed = 0;
       return p;
     };
-    const lock = await navigator.wakeLock?.request('screen').catch(() => undefined); // a long read dies when the phone sleeps
+    // A long read dies when the phone sleeps; the browser drops the lock whenever the page is hidden, so ask again.
+    let lock: WakeLockSentinel | undefined;
+    const keepAwake = async () => { if (!document.hidden) lock = await navigator.wakeLock?.request('screen').catch(() => undefined); };
+    document.addEventListener('visibilitychange', keepAwake);
+    await keepAwake();
     try {
       status.textContent = 'กำลังเตรียมอ่าน…';
       const watchdog = new Promise<never>((_, rej) => {
-        stall = setInterval(() => { if (Date.now() - last > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
+        stall = setInterval(() => { if (Date.now() - Math.max(last, c.lastRx ?? 0) > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
       });
       const work = (async (): Promise<string> => {
         const live = async (samples: number, note?: string) => {
@@ -175,6 +181,7 @@ export function mountHistory(root: HTMLElement): void {
       try { await shared.end?.(msg); } finally { status.textContent = msg; }
     } finally {
       clearInterval(stall);
+      document.removeEventListener('visibilitychange', keepAwake);
       void lock?.release().catch(() => {});
       shared.busy = false;
       for (const b of buttons) b.disabled = false;

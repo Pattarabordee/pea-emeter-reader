@@ -12,9 +12,9 @@ export function sapText(pea: string, p: ProfileData): string | null {
   const perKw = p.columns[di].unit === 'W' ? 1000 : 1; // SAP wants kW; some meters report W
   const lines = ['kw\t\t', `PEA_Number \t\t${pea}`];
   for (const r of p.rows) {
-    if (r[0] == null) continue;
+    if (r[0] == null || r[di + 1] == null) continue; // an unread value is left out, never sent to SAP as 0
     const t = bangkokIso(r[0]); // 2026-11-09T00:15:00.000+07:00
-    lines.push(`${t.slice(0, 10).replace(/-/g, '')}\t${t.slice(11, 16)}\t${((Number(r[di + 1]) || 0) / perKw).toFixed(5)}`);
+    lines.push(`${t.slice(0, 10).replace(/-/g, '')}\t${t.slice(11, 16)}\t${(Number(r[di + 1]) / perKw).toFixed(5)}`);
   }
   return lines.join('\r\n') + '\r\n';
 }

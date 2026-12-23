@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { installSimMeter, type SimOptions } from '../ble/simMeter';
 import type { SavedRead } from '../store/db';
+import { profileCsv } from '../export/profileFiles';
 
 vi.mock('./chart', () => ({ drawProfileChart: vi.fn() }));
 vi.mock('./dashboard', () => ({ renderDashboard: (el: HTMLElement, r: { key: string; value: number | null }[]) => { el.textContent = JSON.stringify(r.map((x) => [x.key, x.value])); } }));
@@ -29,7 +30,7 @@ async function visit(o: Partial<SimOptions> = {}, typed = PASSWORD) {
   };
   live.querySelector<HTMLInputElement>('input[type=password]')!.value = typed;
   press(live, 'Connect');
-  await until(() => /อัปเดต|Error|ปฏิเสธ|หลุดและ/.test(text(live)), 120);
+  await until(() => /อัปเดต|Error|ปฏิเสธ|ไม่ตอบหลัง|หลุดและ/.test(text(live)), 120);
   const read = async (button: string): Promise<SavedRead[]> => {
     press(hist, button);
     await vi.advanceTimersByTimeAsync(300);
@@ -39,7 +40,7 @@ async function visit(o: Partial<SimOptions> = {}, typed = PASSWORD) {
     await until(() => !!saved, 10);
     return saved!;
   };
-  return { log, live, hist, text, read };
+  return { log, live, hist, text, read, press };
 }
 const sets = (r: SavedRead[]) => r.map((x) => [x.profile.kind, x.profile.rows.length, x.profile.error]);
 const ALL = [['log', 5, undefined], ['load', 300, undefined], ['event', 40, undefined], ['billing', 6, undefined], ['live', 1, undefined]];
@@ -85,6 +86,39 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.log.connects).toBe(2);
   });
 
+  it('a slow meter, or one that caps the rows per answer, is not taken for a dead one', async () => {
+    const v = await visit({ replyMs: 2500, maxRows: 10, rows: { '1.0.98.1.0.255': 6, '0.0.99.98.0.255': 40, [LOAD]: 60, '0.0.99.98.1.255': 5 } });
+    expect(sets(await v.read('เก็บครบทุกชุด')).map(([, n]) => n)).toEqual([5, 60, 40, 6, 1]);
+    expect(v.log.connects).toBe(1);
+  });
+
+  it('shows the meter clock as Thai time', async () => {
+    const v = await visit();
+    const [r] = await v.read('กราฟแรงดัน + ไฟล์ SAP');
+    expect(profileCsv(r.profile).split('\r\n')[1]).toMatch(/^2026-01-01 00:15:00,/);
+  });
+
+  it('checks for leakage over the same link', async () => {
+    const v = await visit();
+    const [r] = await v.read('วัดไฟรั่ว');
+    expect(r.profile).toMatchObject({ kind: 'live', rows: { length: 3 } });
+    expect(v.text(v.hist)).toContain('❔'); // this meter refuses the neutral register: no verdict, not "fine"
+  });
+
+  it('keeps the rows read before the meter went out of reach in the middle of the load profile', async () => {
+    let asked = 0;
+    const v = await visit({ fault: (_, obis, attr) => (obis === LOAD && attr === 2 && ++asked > 4 ? 'drop' : undefined) });
+    expect(sets(await v.read('กราฟแรงดัน + ไฟล์ SAP'))).toEqual([['load', 100, expect.any(String)]]);
+  });
+
+  it('Stop during the connect leaves nothing running', async () => {
+    const v = await visit({ failConnects: 1 });
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(1000);
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(20_000);
+    expect(v.text(v.live)).toBe('Disconnected');
+  });
+
   it('a set the meter never answers costs only that set', async () => {
     const v = await visit({ fault: (_, obis) => (obis === '1.0.98.1.0.255' ? 'drop' : undefined) });
     expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(without('billing'));
@@ -92,7 +126,7 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
   });
 
   it('a meter that hangs on the object list still ends as done, with every other set saved', async () => {
-    const v = await visit({ fault: (_, obis) => (obis === '0.0.40.0.0.255' ? 'drop' : undefined) });
+    const v = await visit({ fault: (_, obis) => (obis === '0.0.40.0.0.255' ? 'hang' : undefined) });
     expect(sets(await v.read('เก็บครบทุกชุด'))).toEqual(without('log'));
     expect(v.text(v.hist)).toMatch(/^เสร็จ.*รายการ log อื่น/);
   });
@@ -104,9 +138,9 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.text(v.hist)).toContain('ไม่สำเร็จ');
   });
 
-  it('sends a wrong password once and says so', async () => {
-    const v = await visit({}, 'mock-wrong');
-    expect(v.text(v.live)).toContain('รหัสผ่านอาจไม่ถูก');
+  it.each([[false, 'รหัสผ่านอาจไม่ถูก'], [true, 'ไม่ตอบหลังส่งรหัสผ่าน']])('sends a wrong password once and says so (meter hangs up: %s)', async (hangUpOnPassword, says) => {
+    const v = await visit({ hangUpOnPassword }, 'mock-wrong');
+    expect(v.text(v.live)).toContain(says);
     expect(v.log.aarqs).toBe(1);
   });
 });

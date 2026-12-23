@@ -52,9 +52,9 @@ export class FrameReassembler {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export const RESEND_MS = 1500; // first reply frame arrives within 0.5 s in the field
+export const RESEND_MS = 3000; // of silence, counted from the last byte; the first reply frame arrives within 0.5 s in the field
 const MAX_RESENDS = 2;
-export const GIVE_UP_MS = 9000; // after the last resend: long, because a meter preparing a big answer is not a dead one
+export const GIVE_UP_MS = 15_000; // after the last resend: long, because a meter preparing a big answer is not a dead one
 const CONNECT_TRIES = 3;
 const CONNECT_MS = 15_000;
 
@@ -80,18 +80,22 @@ export class BleTransport implements Transport {
     private readonly chunkSize = 20,
     private readonly delayMs = 10,
   ) {
-    notifyChar.addEventListener('characteristicvaluechanged', (ev) => {
+    const onBytes = (ev: Event) => {
       const dv = (ev.target as BluetoothRemoteGATTCharacteristic).value;
       if (!dv) return;
+      if (this.last) this.arm(); // bytes are arriving: a long answer is not silence
       for (const f of this.re.feed(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength))) {
         recordFrame('rx', f); // whole reassembled frame; read-only tee
-        clearTimeout(this.timer); // the meter answered: nothing to send again
-        if (this.cb(f) === false && this.last) this.arm(); // a repeat or a damaged frame: the answer is still to come
+        clearTimeout(this.timer);
+        const asked = this.last;
+        this.last = undefined; // answered: nothing to send again (cb may already write the next frame)
+        if (this.cb(f) === false && asked && !this.last) { this.last = asked; this.arm(); } // a repeat or a damaged frame: the answer is still to come
       }
-    });
+    };
+    notifyChar.addEventListener('characteristicvaluechanged', onBytes);
     // A dropped link ends this transport for good. `server` is the device's one GATT object and reads "connected"
     // again after a reconnect, so without this a pending resend would fire into the next session.
-    this.onLost(() => { clearTimeout(this.timer); this.last = undefined; });
+    this.onLost(() => { clearTimeout(this.timer); this.last = undefined; notifyChar.removeEventListener('characteristicvaluechanged', onBytes); });
   }
 
   onData(cb: (b: Uint8Array) => unknown): void {
@@ -103,12 +107,13 @@ export class BleTransport implements Transport {
     this.server.device.addEventListener('gattserverdisconnected', cb, { once: true });
   }
 
-  async write(b: Uint8Array): Promise<void> {
+  /** `once`: never sent again by itself. */
+  async write(b: Uint8Array, once = false): Promise<void> {
     recordFrame('tx', b); // whole frame, before chunking
     this.last = b;
-    this.again = 0;
+    this.again = once ? MAX_RESENDS : 0;
     await this.send(b);
-    this.arm();
+    if (this.last === b) this.arm(); // the answer may have come before the write settled
   }
 
   private arm(): void {
@@ -120,9 +125,10 @@ export class BleTransport implements Transport {
       if (spent) { this.disconnect(); return; }
       this.again++; this.resent++;
       this.re.reset(); // half a reply would swallow the start of the repeated one
-      recordFrame('tx', this.last);
-      const again = () => { if (this.last) this.arm(); };
-      this.send(this.last).then(again, again); // a failed write counts as silence; a lost link has cleared `last`
+      const b = this.last;
+      recordFrame('tx', b);
+      const again = () => { if (this.last === b) this.arm(); };
+      this.send(b).then(again, again); // a failed write counts as silence; a lost link has cleared `last`
     }, spent ? GIVE_UP_MS : RESEND_MS);
   }
 
@@ -177,20 +183,21 @@ export async function connectMeter(chunkSize?: number, names: string[] = []): Pr
 async function openTransport(device: BluetoothDevice, chunkSize?: number): Promise<BleTransport> {
   const gatt = device.gatt;
   if (!gatt) throw new Error('device has no GATT');
-  if (gatt.connected) gatt.disconnect(); // a transport left over from the last try must not keep listening
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (gatt.connected) { gatt.disconnect(); await sleep(500); } // a transport left over from the last try must not keep listening
+  let timer: ReturnType<typeof setTimeout> | undefined, over = false;
   try {
     return await Promise.race([
-      openOnce(gatt, chunkSize),
+      openOnce(gatt, () => over, chunkSize),
       new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('ต่อ Bluetooth ไม่ติด')), CONNECT_MS); }),
     ]);
   } catch (e) {
+    over = true;
     gatt.disconnect(); // also cancels a connect still in progress
     throw e;
   } finally { clearTimeout(timer); }
 }
 
-async function openOnce(gatt: BluetoothRemoteGATTServer, chunkSize?: number): Promise<BleTransport> {
+async function openOnce(gatt: BluetoothRemoteGATTServer, over: () => boolean, chunkSize?: number): Promise<BleTransport> {
   const server = await gatt.connect();
   let chars: BluetoothRemoteGATTCharacteristic[] = [];
   for (const s of SERVICE_UUIDS) {
@@ -208,5 +215,6 @@ async function openOnce(gatt: BluetoothRemoteGATTServer, chunkSize?: number): Pr
     throw new Error('write/notify characteristics not found');
   }
   await notifyChar.startNotifications();
+  if (over()) throw new Error('too late'); // a newer try owns the link by now
   return new BleTransport(server, writeChar, notifyChar, chunkSize);
 }

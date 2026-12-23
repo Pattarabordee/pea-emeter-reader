@@ -64,12 +64,12 @@ describe('decodeData', () => {
 });
 
 describe('datetime (tag 0x19, 12 bytes)', () => {
-  // 2026-10-27 (Tue=2) 14:30:15.00, deviation 0 -> UTC
+  // 2026-10-27 (Tue=2) 14:30:15.00, deviation 0 = never set -> Thai time
   const dt = (...b: number[]) => dec(0x19, ...b);
 
   it('decodes a fully specified timestamp', () => {
     const r = dt(0x07, 0xea, 10, 27, 2, 14, 30, 15, 0, 0x00, 0x00, 0x00);
-    expect(r).toEqual({ t: 'datetime', v: { date: new Date('2026-10-27T14:30:15.000Z'), missing: false, tzKnown: true } });
+    expect(r).toEqual({ t: 'datetime', v: { date: new Date('2026-10-27T07:30:15.000Z'), missing: false, tzKnown: true } });
   });
 
   it('applies deviation: UTC = local + deviation minutes', () => {
@@ -78,9 +78,9 @@ describe('datetime (tag 0x19, 12 bytes)', () => {
     expect(r.t === 'datetime' && r.v.date?.toISOString()).toBe('2026-10-27T07:30:15.000Z');
   });
 
-  it('deviation 0x8000 (not specified) keeps wall-clock as-is, still valid', () => {
+  it('deviation 0x8000 (not specified) is Thai time', () => {
     const r = dt(0x07, 0xea, 10, 27, 0xff, 14, 30, 15, 0xff, 0x80, 0x00, 0xff);
-    expect(r).toEqual({ t: 'datetime', v: { date: new Date('2026-10-27T14:30:15.000Z'), missing: false, tzKnown: false } });
+    expect(r).toEqual({ t: 'datetime', v: { date: new Date('2026-10-27T07:30:15.000Z'), missing: false, tzKnown: false } });
   });
 
   it('year 0xFFFF -> missing, no date', () => {

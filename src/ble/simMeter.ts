@@ -12,6 +12,9 @@ export type SimOptions = {
   fault?: (n: number, obis: string, attr: number) => Fault;
   failConnects?: number; // the first connects fail
   pieceBytes?: number; // size of one notification
+  replyMs?: number; // before an answer starts
+  maxRows?: number; // rows per answer, whatever was asked
+  hangUpOnPassword?: boolean; // a wrong password is answered by dropping the link
 };
 
 const AARE_OK = '6129a109060760857405080101a203020100a305a103020100be10040e0800065f1f0400007e1f04000007';
@@ -72,7 +75,7 @@ export function installSimMeter(o: SimOptions) {
     for (let p = 0, k = 0; p < frame.length; p += size, k++) {
       if (cut && k === 1) continue; // one notification lost on the way
       const piece = frame.slice(p, p + size);
-      setTimeout(() => { if (link === at) { nt.value = new DataView(piece.buffer); nt.dispatchEvent(new Event('characteristicvaluechanged')); } }, 1);
+      setTimeout(() => { if (link === at) { nt.value = new DataView(piece.buffer); nt.dispatchEvent(new Event('characteristicvaluechanged')); } }, o.replyMs ?? 1);
     }
   };
   const frame = (control: number, info?: number[], segmented = false) =>
@@ -112,6 +115,7 @@ export function installSimMeter(o: SimOptions) {
     if (a[0] === 0x60) {
       log.aarqs++;
       associated = String.fromCharCode(...a).includes(o.password);
+      if (!associated && o.hangUpOnPassword) { setTimeout(gatt.disconnect, 1); return; }
       return reply(hex(associated ? AARE_OK : AARE_NO));
     }
     if (!associated) return;
@@ -149,7 +153,7 @@ export function installSimMeter(o: SimOptions) {
     if (attr === 3) return [0x01, cols.length, ...cols.flatMap(([c, x]) => [0x02, 4, ...u16(c), ...octet(obisBytes(x)), 0x0f, 2, ...u16(0)])];
     const num = (at: number) => ((access[at] << 24) | (access[at + 1] << 16) | (access[at + 2] << 8) | access[at + 3]) >>> 0;
     // selective access by entry: 01 02 02 04 | 06 from(4) | 06 to(4) | ...
-    const from = access[0] ? num(5) : 1, to = Math.min(total, access[0] ? num(10) : total);
+    const from = access[0] ? num(5) : 1, to = Math.min(total, access[0] ? num(10) : total, from + (o.maxRows ?? total) - 1);
     const out: number[] = [];
     for (let i = from; i <= to; i++) out.push(0x02, cols.length, ...cols.flatMap(([, , cell]) => cell(i)));
     return [0x01, ...len(Math.max(0, to - from + 1)), ...out];

@@ -3,7 +3,7 @@ import { readRowsByEntry } from '../dlms/profile';
 import { decodeRow } from './decode';
 import type { ColumnSpec, Reading } from './templates';
 
-const CHUNK = 100;
+const CHUNK = 25; // a dropped link repeats at most this many rows
 
 /** Reads entries fromEntry..toEntry (1-based, inclusive). Falls back once to a plain attr-2 GET + client-side slice
  *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves. */
@@ -14,8 +14,11 @@ export async function readRange(
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
   try {
-    for (let from = fromEntry; from <= toEntry; from += CHUNK) {
-      const rows = await readRowsByEntry(client, obis, from, Math.min(CHUNK, toEntry - from + 1));
+    for (let from = fromEntry; from <= toEntry;) {
+      const want = Math.min(CHUNK, toEntry - from + 1);
+      const rows = (await readRowsByEntry(client, obis, from, want)).slice(0, want);
+      if (!rows.length) throw new Error(`profile: no rows from entry ${from} of ${toEntry}`);
+      from += rows.length; // a meter may cap the rows per answer
       for (const r of rows) out.push(decodeRow(r.t === 'structure' ? r.v : [], cols));
       opts?.onChunk?.(out.length, out);
     }

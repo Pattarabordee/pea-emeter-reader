@@ -62,8 +62,9 @@ export class HdlcSession {
       this.buf = [];
       throw new Error(`HDLC: unexpected control 0x${f.control.toString(16)}`);
     }
-    if (((f.control >> 1) & 7) === ((this.nr + 7) & 7)) return { kind: 'repeat' };
-    if (((f.control >> 1) & 7) !== this.nr) throw new Error('HDLC: out-of-sequence I-frame');
+    const behind = (this.nr - ((f.control >> 1) & 7)) & 7; // window 1: a frame from up to 3 back is a late copy
+    if (behind > 0 && behind <= 3) return { kind: 'repeat' };
+    if (behind) throw new Error('HDLC: out-of-sequence I-frame');
     this.nr = (this.nr + 1) & 7;
     if (f.info) this.buf.push(f.info);
     if (f.segmented) return { kind: 'needMore', rr: this.frame((this.nr << 5) | 0x11) };

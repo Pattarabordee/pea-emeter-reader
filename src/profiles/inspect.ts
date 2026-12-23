@@ -21,12 +21,16 @@ export async function getObjectList(client: DlmsClient): Promise<CosemObject[]> 
   return out;
 }
 
-/** Neutral current, or null when the meter refuses the register. `shift` = decades readLive corrected the phase current by. */
-async function readNeutral(client: DlmsClient, shift: number): Promise<number | null> {
+/** Neutral current, or null when the meter refuses the register. `shift` = decades readLive corrected the phase
+ *  current by: whether this register needs it too is unknown, so the decade nearest to the phase current is taken. */
+async function readNeutral(client: DlmsClient, shift: number, phase: number | null): Promise<number | null> {
   try {
     const d = await client.get(3, NEUTRAL_CURRENT, 2);
     const su = await scalerUnitOf(client, 3, NEUTRAL_CURRENT);
-    return su && 'v' in d && typeof d.v === 'number' ? Number((d.v * 10 ** (su.scaler + shift)).toFixed(4)) : null;
+    if (!su || !('v' in d) || typeof d.v !== 'number') return null;
+    const own = d.v * 10 ** su.scaler, moved = own * 10 ** shift;
+    const off = (x: number) => Math.abs(Math.log10(Math.abs(x) / Math.abs(phase || 1)));
+    return Number((shift && off(moved) < off(own) ? moved : own).toFixed(4));
   } catch (e) {
     if (/data-access-result/.test((e as Error).message)) return null;
     throw e;
@@ -43,7 +47,7 @@ export async function readSnapshot(client: DlmsClient, type: 1 | 3, samples: num
     const failed = live.find((r) => r.missing && r.error && !/data-access-result|bad scaler_unit|non-numeric/.test(r.error));
     if (failed) throw new Error(`${failed.key}: ${failed.error}`);
     const i = live.find((r) => r.key === 'current');
-    const neutral = await readNeutral(client, i && !i.missing && declared ? i.scaler - declared.scaler : 0);
+    const neutral = await readNeutral(client, i && !i.missing && declared ? i.scaler - declared.scaler : 0, i?.value ?? null);
     out.columns = [...live.map((r) => ({ key: r.key, obis: r.obis, unit: r.unit, scaler: r.scaler })), { key: 'currentN', obis: NEUTRAL_CURRENT, unit: 'A', scaler: 0 }];
     out.rows.push([Date.now(), ...live.map((r) => r.value), neutral]);
     out.entries = n;

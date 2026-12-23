@@ -28,7 +28,8 @@ export async function scalerUnitOf(client: DlmsClient, classId: number, obis: st
     const [s, u] = d.v;
     if (!('v' in s) || typeof s.v !== 'number' || u.t !== 'enum') return null;
     return { scaler: s.v, unit: UNITS[u.v] ?? '' };
-  } catch {
+  } catch (e) {
+    if (client.lost) throw e; // a dead link is not "no scaler"
     return null;
   }
 }

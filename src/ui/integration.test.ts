@@ -61,7 +61,7 @@ describe('end-to-end: fake meter -> associate -> live -> profile row -> CSV', ()
     const rows = await readRowsByEntry(c, obis, 1, 1);
     expect(rows).toHaveLength(1);
     const dec = decodeRow(rows[0].t === 'structure' ? rows[0].v : [], billingTemplate(1));
-    expect(dec.find((r) => r.key === 'clock')!.value).toBe(Date.UTC(2026, 9, 27, 12, 0, 0));
+    expect(dec.find((r) => r.key === 'clock')!.value).toBe(Date.UTC(2026, 9, 27, 5, 0, 0)); // 12:00 Thai time
     expect(dec.find((r) => r.key === 'kwhImport')).toMatchObject({ raw: 123456, unit: 'kWh', missing: false });
     expect(dec.find((r) => r.key === 'voltageL1Min')).toMatchObject({ raw: 21850, value: 218.5, unit: 'V' });
 

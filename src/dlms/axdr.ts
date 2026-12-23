@@ -36,13 +36,14 @@ const signed = (v: number, bits: number) => (v >= 2 ** (bits - 1) ? v - 2 ** bit
 const DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 
+const THAI_MIN = 7 * 60;
 const MISSING: DlmsDateTime = { date: null, missing: true };
 
 /**
  * 12-byte COSEM date-time. Any unspecified/out-of-range year, month, day, hour or
  * minute => missing (never epoch). Seconds 0xFF => 0 (only the minute matters).
- * Deviation = minutes, UTC = local + deviation (Blue Book). 0x8000 = not specified:
- * the wall-clock fields are taken as-is and labelled UTC (valid instant, zone unknown).
+ * Deviation = minutes, UTC = local + deviation (Blue Book). 0x8000 = not specified, and 0 = never set: PEA meters
+ * run on Thai time, so both are read as UTC+7 (field, GUNKUL 2026-11-09: events read as UTC came out 7 h late).
  */
 export function decodeDateTime(r: ByteReader): DlmsDateTime {
   const year = r.uN(2), month = r.u8(), day = r.u8();
@@ -56,7 +57,7 @@ export function decodeDateTime(r: ByteReader): DlmsDateTime {
     year === 0xffff || month < 1 || month > 12 || hour > 23 || min > 59 || sec > 59 || hund > 99 && hund !== 0xff) return MISSING;
   if (day < 1 || day > DAYS[month - 1] + (month === 2 && isLeap(year) ? 1 : 0)) return MISSING;
   const wall = Date.UTC(year, month - 1, day, hour, min, sec, ms);
-  const offsetMin = dev === 0x8000 ? 0 : signed(dev, 16);
+  const offsetMin = dev === 0x8000 || dev === 0 ? -THAI_MIN : signed(dev, 16);
   return { date: new Date(wall + offsetMin * 60000), missing: false, tzKnown: dev !== 0x8000 };
 }
 

@@ -23,7 +23,7 @@ function meter(amps: number, fail: (obis: string, attr: number, from: number) =>
         if (attr === 7) return u32(PROFILE_ROWS[obis]);
         if (attr === 4) return u32(900);
         if (attr === 3) return { t: 'array', v: [{ t: 'structure', v: [{ t: 'u16', v: 1 }, ln('0.0.96.11.0.255'), { t: 'i8', v: 2 }, { t: 'u16', v: 0 }] }] };
-        const n = access ? Math.min(100, PROFILE_ROWS[obis] - from + 1) : PROFILE_ROWS[obis];
+        const n = access ? Math.min(25, PROFILE_ROWS[obis] - from + 1) : PROFILE_ROWS[obis];
         return { t: 'array', v: Array.from({ length: n }, () => ({ t: 'structure', v: [{ t: 'u8', v: 202 }] })) };
       }
       if (obis !== '1.0.31.7.0.255') throw new Error('data-access-result 4');
@@ -70,7 +70,7 @@ describe('mountHistory', { timeout: 20_000 }, () => {
     s.click('กราฟแรงดัน + ไฟล์ SAP'); await s.done();
     const [r] = await s.db.listReads();
     expect(r.profile).toMatchObject({ kind: 'load', error: 'link lost' });
-    expect(r.profile.rows).toHaveLength(100);
+    expect(r.profile.rows).toHaveLength(25);
     expect(s.shared.end).toHaveBeenCalled();
   });
 
