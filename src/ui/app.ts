@@ -65,8 +65,8 @@ export function mountApp(root: HTMLElement): void {
   adv.append(el('summary', '', 'ขั้นสูง (debug)'), cbLabel, dl, clr, benchP);
   live.append(adv, el('p', 'status', `รุ่น ${__BUILD__} · Icons by IconSaga · iconsaga.com`));
 
-  // Billing/Load/PQ click the profile tab buttons mountProfiles renders (first div of the section), in that order.
-  const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('div > button');
+  // Billing/Load/PQ click the profile tab buttons mountProfiles renders, in that order.
+  const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('.profile-tabs > button');
   const tabs: { icon: IconName; label: string; title: string; sec: HTMLElement; profileTab?: number }[] = [
     { icon: 'live', label: 'สด', title: 'อ่านค่าสด', sec: live },
     { icon: 'map', label: 'แผนที่', title: 'แผนที่มิเตอร์', sec: mapSec },

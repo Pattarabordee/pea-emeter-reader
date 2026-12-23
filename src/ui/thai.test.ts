@@ -40,6 +40,13 @@ describe('one language and a short way in', () => {
     for (const t of ['มิเตอร์นอกรายชื่อ', 'แผนที่', 'รหัสผ่าน', '"เชื่อมต่อ"', 'เก็บครบทุกชุด', 'หลุด']) expect(help.textContent).toContain(t);
   });
 
+  it('the bottom tabs open the stored profiles, and never start a quick read or reset the marker', () => {
+    const clicked: string[] = [];
+    for (const b of root.querySelectorAll('main button')) b.addEventListener('click', () => clicked.push(b.textContent!));
+    for (const b of root.querySelectorAll<HTMLButtonElement>('nav button')) b.click();
+    expect(clicked).toEqual(['บิล (Billing)', 'โหลด (Load profile)', 'เหตุการณ์ PQ']);
+  });
+
   it('keeps the bench page link among the advanced tools', () => {
     expect(root.querySelector('details.adv a')!.getAttribute('href')).toBe('bench.html');
   });

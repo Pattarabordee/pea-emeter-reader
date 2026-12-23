@@ -53,7 +53,7 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElemen
 
 /** Glue (DLMS/BLE/Chart.js): field-verified. Uses the link opened by the Live screen (`shared`). Read-only: GET only. */
 export function mountProfiles(root: HTMLElement): void {
-  const tabs = h('div');
+  const tabs = h('div'); tabs.className = 'profile-tabs';
   const nav = h('div');
   const status = h('p'); status.className = 'status';
   const out = h('div');
