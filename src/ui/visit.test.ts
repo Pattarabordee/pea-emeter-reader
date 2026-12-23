@@ -29,8 +29,8 @@ async function visit(o: Partial<SimOptions> = {}, typed = PASSWORD) {
     for (let s = 0; s < maxSec * 2 && !ok(); s++) await vi.advanceTimersByTimeAsync(500);
   };
   live.querySelector<HTMLInputElement>('input[type=password]')!.value = typed;
-  press(live, 'Connect');
-  await until(() => /อัปเดต|Error|ปฏิเสธ|ไม่ตอบหลัง|หลุดและ/.test(text(live)), 120);
+  press(live, 'เชื่อมต่อ');
+  await until(() => /อัปเดต|ผิดพลาด|ปฏิเสธ|ไม่ตอบหลัง|หลุดและ/.test(text(live)), 120);
   const read = async (button: string): Promise<SavedRead[]> => {
     press(hist, button);
     await vi.advanceTimersByTimeAsync(300);
@@ -58,6 +58,24 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.text(v.hist)).toMatch(/^เสร็จ บันทึกแล้ว 5 ชุด/);
     expect(v.log.requests).toHaveLength(1);
     expect(v.log.tags).toEqual(new Set([0x60, 0xc0]));
+  });
+
+  it('closes the how-to once a meter has connected on this device, also after the passwords are wiped', async () => {
+    const open = async () => {
+      const { mountLive } = await import('./live');
+      const root = document.createElement('div');
+      mountLive(root);
+      await vi.advanceTimersByTimeAsync(100);
+      return root.querySelector('details')!.open;
+    };
+    localStorage.clear();
+    expect(await open()).toBe(true);
+    const v = await visit();
+    expect(v.live.querySelector('details')!.open).toBe(false);
+    const wiped = (await import('../store/db')).wipe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    await wiped;
+    expect(await open()).toBe(false);
   });
 
   it('gets through failed first connects', async () => {
@@ -134,9 +152,9 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
       const [cut] = await read();
       expect(cut.profile.rows).toHaveLength(100);
       gone = false; rowsAsked.length = 0; await between(state, cut);
-      v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000);
+      v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(10_000);
       const reads = await read(), gets = rowsAsked.length;
-      const again = async () => { gone = false; state.asked = () => {}; v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000); return read(); };
+      const again = async () => { gone = false; state.asked = () => {}; v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(10_000); return read(); };
       return { cut, reads, gets: () => gets, again };
     }
     const gapless = (r: SavedRead) => r.profile.rows.every((x, i, a) => !i || x[0]! - a[i - 1][0]! === 900_000);
@@ -234,19 +252,19 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
 
   it('Stop during the connect leaves nothing running', async () => {
     const v = await visit({ failConnects: 1 });
-    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(1000);
-    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(0);
-    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(20_000);
-    expect(v.text(v.live)).toBe('Disconnected');
+    v.press(v.live, 'หยุดเชื่อมต่อ'); await vi.advanceTimersByTimeAsync(1000);
+    v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'หยุดเชื่อมต่อ'); await vi.advanceTimersByTimeAsync(20_000);
+    expect(v.text(v.live)).toBe('หยุดเชื่อมต่อแล้ว');
   });
 
   it('Stop in the middle of a live read, then Connect: the old read leaves the new session alone', async () => {
     let hang = true;
     const v = await visit({ fault: (n) => (hang && n > 20 ? 'hang' : undefined) });
     await vi.advanceTimersByTimeAsync(5000); // the poll is now stuck on a meter that went silent
-    v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'หยุดเชื่อมต่อ'); await vi.advanceTimersByTimeAsync(0);
     hang = false;
-    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(90_000);
+    v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(90_000);
     expect(v.text(v.live)).toContain('อัปเดต');
     expect(v.log.connects).toBe(2);
   });
@@ -255,9 +273,9 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     let hang = true;
     const v = await visit({ fault: (_, obis) => (hang && obis === LOAD ? 'hang' : undefined) });
     v.press(v.hist, 'กราฟแรงดัน + ไฟล์ SAP'); await vi.advanceTimersByTimeAsync(21_200);
-    v.press(v.live, 'Stop / Disconnect'); hang = false;
+    v.press(v.live, 'หยุดเชื่อมต่อ'); hang = false;
     await vi.advanceTimersByTimeAsync(0);
-    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(30_000);
+    v.press(v.live, 'เชื่อมต่อ'); await vi.advanceTimersByTimeAsync(30_000);
     expect(v.text(v.live)).toContain('อัปเดต');
   });
 

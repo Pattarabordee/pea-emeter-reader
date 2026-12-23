@@ -21,9 +21,9 @@ export function pageRange(total: number, pageSize: number, page: number): { from
 }
 
 const TABS = [
-  { id: 'billing', label: 'Billing', obis: '1.0.98.1.0.255', tpl: billingTemplate },
-  { id: 'load', label: 'Load Profile', obis: '1.0.99.1.0.255', tpl: loadTemplate },
-  { id: 'event', label: 'PQ Event', obis: '0.0.99.98.0.255', tpl: eventTemplate },
+  { id: 'billing', label: 'บิล (Billing)', obis: '1.0.98.1.0.255', tpl: billingTemplate },
+  { id: 'load', label: 'โหลด (Load profile)', obis: '1.0.99.1.0.255', tpl: loadTemplate },
+  { id: 'event', label: 'เหตุการณ์ PQ', obis: '0.0.99.98.0.255', tpl: eventTemplate },
 ] as const;
 
 /** Pure. Wide CSV: meta lines, then `timestamp_bangkok,<voltage keys>`; unreadable cells are 'missing', never 0. */
@@ -41,7 +41,7 @@ export function voltageCsv(rows: Reading[][], meta: Record<string, unknown>): st
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
 
-const LAYOUT_WARN = " — WARNING: capture layout differs from template; using the meter's live layout";
+const LAYOUT_WARN = " — คำเตือน: คอลัมน์ในมิเตอร์ไม่ตรงกับแบบที่ตั้งไว้ ใช้คอลัมน์ตามมิเตอร์";
 const NO_KEY = 'มิเตอร์นี้ไม่มีเลขให้แยกจากตัวอื่น ใช้ปุ่ม "เก็บครบทุกชุด" ที่หน้า ย้อนหลัง แทน';
 const MODE_TIMEOUT_MS = READ_TIMEOUT_MS * 10; // a whole mode read is hundreds of sequential GETs, not one batch
 
@@ -58,7 +58,7 @@ export function mountProfiles(root: HTMLElement): void {
   const status = h('p'); status.className = 'status';
   const out = h('div');
   const canvas = h('canvas'); canvas.hidden = true;
-  const csv = h('button', 'Export CSV'), json = h('button', 'Export JSON');
+  const csv = h('button', 'ส่งออก CSV'), json = h('button', 'ส่งออก JSON');
   const first = h('button', '«'), prev = h('button', '‹'), next = h('button', '›'), last = h('button', '»');
   const pos = h('span');
   nav.append(first, prev, pos, next, last);
@@ -67,9 +67,9 @@ export function mountProfiles(root: HTMLElement): void {
   const modes = h('div');
   const modeOut = h('div');
   const modeCanvas = h('canvas'); modeCanvas.hidden = true;
-  const modeExp = h('button', 'Export'); modeExp.hidden = true;
+  const modeExp = h('button', 'ส่งออกไฟล์'); modeExp.hidden = true;
   const got = h('button', 'ได้ไฟล์แล้ว ล้างคิว'); got.hidden = true;
-  root.append(h('h2', 'Fast read'), modes, modeOut, modeCanvas, modeExp, got, h('h2', 'Stored data'), tabs, status, nav, out, canvas, exp);
+  root.append(h('h2', 'อ่านแบบเร็ว'), modes, modeOut, modeCanvas, modeExp, got, h('h2', 'ข้อมูลในมิเตอร์'), tabs, status, nav, out, canvas, exp);
 
   let tab: (typeof TABS)[number] | undefined;
   let cols: ColumnSpec[] = [];
@@ -87,27 +87,27 @@ export function mountProfiles(root: HTMLElement): void {
       const d = h('div');
       const b = h('div');
       renderReadings(b, r);
-      d.append(h('h4', `Entry ${from + i}`), b);
+      d.append(h('h4', `รายการที่ ${from + i}`), b);
       return d;
     }));
     // commit state only after the reads and decode succeeded
     tab = t; total = tot; cols = cs; page = p;
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-    pos.textContent = ` ${tab.label}: page ${page + 1}/${pages} (${total} entries) `;
+    pos.textContent = ` ${tab.label}: หน้า ${page + 1}/${pages} (${total} รายการ) `;
     first.disabled = prev.disabled = page <= 0;
     next.disabled = last.disabled = page >= pages - 1;
     canvas.hidden = tab.id !== 'load' || rows.length === 0;
     if (!canvas.hidden) drawLoadChart(canvas, rows);
-    status.textContent = total === 0 ? 'Profile is empty' : `Loaded ${rows.length} rows`;
+    status.textContent = total === 0 ? 'ไม่มีข้อมูลในมิเตอร์' : `อ่านแล้ว ${rows.length} แถว`;
   };
 
   // One GET at a time on the shared link (Live polling pauses while shared.busy).
   const guarded = async (fn: () => Promise<void>) => {
-    if (!shared.client || shared.busy) { if (!shared.client) status.textContent = 'Connect on the Live screen first'; return; }
+    if (!shared.client || shared.busy) { if (!shared.client) status.textContent = 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน'; return; }
     shared.busy = true;
     try { await fn(); } catch (e) {
       // DlmsClient has one orphan-able waiter and no cancel: a late reply would be matched to the next GET (silent off-by-one). Drop the link.
-      const msg = `Read failed (${(e as Error).message}) — session closed, reconnect on the Live screen.`;
+      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด "เชื่อมต่อ" ที่หน้า สด ใหม่`;
       try { await shared.end?.(msg); } finally { status.textContent = msg; }
     } finally { shared.busy = false; }
   };
@@ -122,12 +122,12 @@ export function mountProfiles(root: HTMLElement): void {
   };
   const readBilling = async () => {
     const c = shared.client!, m = shared.meter!, key = keyOf()!;
-    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true;
+    status.textContent = 'กำลังอ่าน…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true;
     const r = await withTimeout(readBillingMode(c, key, m.type), 'billing mode', MODE_TIMEOUT_MS);
     const pend = await getPending(key);
     modeOut.replaceChildren(
-      h('p', `Billing ${r.billing.length} · PQ ${r.pq.length} · Load added ${r.loadAdded.length}${r.fullReread ? ' (full re-read)' : r.nothingNew ? ' (nothing new)' : ''}`),
-      h('p', `Pending backlog: ${pend ? `${pend.rows.length} rows${pend.from ? ` (entries ${pend.from}–${pend.to})` : ''}` : 'none'}`),
+      h('p', `บิล ${r.billing.length} · PQ ${r.pq.length} · โหลดใหม่ ${r.loadAdded.length} แถว${r.fullReread ? ' (อ่านใหม่ทั้งหมด)' : r.nothingNew ? ' (ไม่มีข้อมูลใหม่)' : ''}`),
+      h('p', `รอส่งออก: ${pend ? `${pend.rows.length} แถว${pend.from ? ` (รายการที่ ${pend.from}–${pend.to})` : ''}` : 'ไม่มี'}`),
     );
     exportFn = async () => {
       const rows = (await getPending(key))?.rows ?? [];
@@ -142,44 +142,44 @@ export function mountProfiles(root: HTMLElement): void {
       };
     };
     modeExp.hidden = false;
-    status.textContent = 'Billing read done';
+    status.textContent = 'อ่านบิลเสร็จแล้ว';
     if (r.layoutWarning) status.textContent += LAYOUT_WARN;
   };
   const voltageMode = () => guarded(async () => {
     const c = shared.client!, m = shared.meter!;
-    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true; modeOut.replaceChildren();
+    status.textContent = 'กำลังอ่าน…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true; modeOut.replaceChildren();
     let v: Awaited<ReturnType<typeof read24hVoltage>>;
     try { v = await withTimeout(read24hVoltage(c, m.type), '24h voltage', MODE_TIMEOUT_MS); } catch (e) {
-      if ((e as Error).message === 'no voltage column') { status.textContent = 'no voltage column'; return; } // clean refusal; link still in sync
+      if ((e as Error).message === 'no voltage column') { status.textContent = 'มิเตอร์นี้ไม่มีคอลัมน์แรงดัน'; return; } // clean refusal; link still in sync
       throw e;
     }
-    modeOut.replaceChildren(h('p', `${v.rows.length} rows, period ${v.periodSec}s`));
+    modeOut.replaceChildren(h('p', `${v.rows.length} แถว ทุก ${v.periodSec} วินาที`));
     modeCanvas.hidden = v.rows.length === 0;
     if (!modeCanvas.hidden) drawLoadChart(modeCanvas, v.rows);
     exportFn = async () => download(exportName(keyOf() ?? 'offlist', 'voltage24h') + '.csv', voltageCsv(v.rows, { ...metaOf(), periodSec: v.periodSec }), 'text/csv;charset=utf-8');
     modeExp.hidden = v.rows.length === 0;
-    status.textContent = 'Voltage read done';
+    status.textContent = 'อ่านแรงดันเสร็จแล้ว';
   });
   const reset = h('button', 'อ่านใหม่ทั้งหมด');
   reset.onclick = () => {
-    if (!shared.meter) { status.textContent = 'Connect on the Live screen first'; return; }
+    if (!shared.meter) { status.textContent = 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน'; return; }
     const key = keyOf();
     if (!key) { status.textContent = NO_KEY; return; }
-    if (shared.busy) { status.textContent = 'Busy… wait for the current read to finish'; return; } // in-flight read may setProgress/appendPending after our clear
+    if (shared.busy) { status.textContent = 'กำลังอ่านอยู่ รอให้เสร็จก่อน'; return; } // in-flight read may setProgress/appendPending after our clear
     void Promise.all([clearProgress(key), clearPending(key)])
-      .then(() => { status.textContent = 'Progress cleared; next จดบิล read will be full'; })
-      .catch((e) => { status.textContent = `Reset failed (${(e as Error).message})`; });
+      .then(() => { status.textContent = 'ล้างจุดที่จำไว้แล้ว จดบิลครั้งต่อไปจะอ่านใหม่ทั้งหมด'; })
+      .catch((e) => { status.textContent = `ล้างไม่สำเร็จ (${(e as Error).message})`; });
   };
   modes.append(
     Object.assign(h('button', 'จดบิล (เร็ว)'), { onclick: () => void billingMode() }),
     Object.assign(h('button', 'แรงดัน 24 ชม.'), { onclick: () => void voltageMode() }),
     reset,
   );
-  modeExp.onclick = () => { if (exportFn) void exportFn().catch((e) => { status.textContent = `Export failed (${(e as Error).message})`; }); };
+  modeExp.onclick = () => { if (exportFn) void exportFn().catch((e) => { status.textContent = `ส่งออกไม่สำเร็จ (${(e as Error).message})`; }); };
 
   const open = (t: (typeof TABS)[number]) => guarded(async () => {
     const c = shared.client!, m = shared.meter!;
-    status.textContent = 'Reading…';
+    status.textContent = 'กำลังอ่าน…';
     const tot = await withTimeout(getEntriesInUse(c, t.obis), 'entries', READ_TIMEOUT_MS);
     const v = verifyCapture(t.tpl(m.type), await withTimeout(getCaptureObjects(c, t.obis), 'capture objects', READ_TIMEOUT_MS));
     await load(t, tot, v.columns, 0);

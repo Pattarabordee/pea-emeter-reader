@@ -29,13 +29,13 @@ describe('fast read modes', () => {
     m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false });
     m.getPending.mockResolvedValue({ rows: [[], [], [], []], from: 1, to: 4 });
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(root.textContent).toContain('Load added 3'));
-    expect(root.textContent).toContain('Pending backlog: 4 rows');
+    await vi.waitFor(() => expect(root.textContent).toContain('โหลดใหม่ 3 แถว'));
+    expect(root.textContent).toContain('รอส่งออก: 4 แถว (รายการที่ 1–4)');
     const ask = vi.fn(() => false);
     vi.stubGlobal('confirm', ask);
     const got = () => btn(root, 'ได้ไฟล์แล้ว ล้างคิว');
     expect(got().hidden).toBe(true);
-    btn(root, 'Export').click();
+    btn(root, 'ส่งออกไฟล์').click();
     await vi.waitFor(() => expect(got().hidden).toBe(false));
     got().click(); // not confirmed
     expect(m.removePending).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ describe('fast read modes', () => {
     vi.unstubAllGlobals();
     expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_billing_\d{4}-\d\d-\d\d\.json$/);
     expect(m.download.mock.calls[0][1]).not.toContain('secret');
-    expect(root.querySelector('.status')!.textContent).not.toContain('WARNING');
+    expect(root.querySelector('.status')!.textContent).not.toContain('คำเตือน');
   });
 
   const offList = (name: string) => { shared.meter = { name, mac: '', type: 1, descriptor: 'd', password: 'secret' } as never; };
@@ -60,8 +60,8 @@ describe('fast read modes', () => {
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
     await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1));
-    await vi.waitFor(() => expect(btn(root, 'Export').hidden).toBe(false));
-    btn(root, 'Export').click();
+    await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+    btn(root, 'ส่งออกไฟล์').click();
     await vi.waitFor(() => expect(m.download.mock.calls[0]?.[0]).toMatch(/^GK009900000001_billing_/));
     btn(root, 'อ่านใหม่ทั้งหมด').click();
     await vi.waitFor(() => expect(m.clearPending).toHaveBeenCalledWith('GK009900000001'));
@@ -83,14 +83,14 @@ describe('fast read modes', () => {
     m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: true });
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('WARNING: capture layout differs'));
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('คำเตือน: คอลัมน์ในมิเตอร์ไม่ตรง'));
   });
 
   it('แรงดัน 24 ชม. draws rows and exports wide CSV with missing never 0', async () => {
     m.read24hVoltage.mockResolvedValue({ periodSec: 900, rows: [[rd('clock', 1_700_000_000_000), rd('voltageL1', 230)], [rd('clock', null, true), rd('voltageL1', null, true)]] });
     btn(root, 'แรงดัน 24 ชม.').click();
     await vi.waitFor(() => expect(m.drawLoadChart).toHaveBeenCalledTimes(1));
-    btn(root, 'Export').click();
+    btn(root, 'ส่งออกไฟล์').click();
     const csv = m.download.mock.calls[0][1] as string;
     expect(csv).toContain('timestamp_bangkok,voltageL1');
     expect(csv).toContain('+07:00,230');
@@ -101,7 +101,7 @@ describe('fast read modes', () => {
   it('no voltage column shows the error, no chart, link kept', async () => {
     m.read24hVoltage.mockRejectedValue(new Error('no voltage column'));
     btn(root, 'แรงดัน 24 ชม.').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toBe('no voltage column'));
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toBe('มิเตอร์นี้ไม่มีคอลัมน์แรงดัน'));
     expect(m.drawLoadChart).not.toHaveBeenCalled();
     expect(shared.end).not.toHaveBeenCalled();
   });
@@ -117,12 +117,12 @@ describe('fast read modes', () => {
     btn(root, 'อ่านใหม่ทั้งหมด').click();
     expect(m.clearProgress).not.toHaveBeenCalled();
     expect(m.clearPending).not.toHaveBeenCalled();
-    expect(root.querySelector('.status')!.textContent).toContain('Busy');
+    expect(root.querySelector('.status')!.textContent).toContain('กำลังอ่านอยู่');
   });
 
   it('อ่านใหม่ทั้งหมด reports a storage failure in the status', async () => {
     m.clearProgress.mockRejectedValueOnce(new Error('idb down'));
     btn(root, 'อ่านใหม่ทั้งหมด').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('Reset failed (idb down)'));
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('ล้างไม่สำเร็จ (idb down)'));
   });
 });

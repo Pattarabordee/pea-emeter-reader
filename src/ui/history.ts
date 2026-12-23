@@ -6,7 +6,7 @@ import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
 import { deleteRead, listPending, listReads, saveRead, wipe, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
-import { shared } from './live';
+import { CONNECTED, shared } from './live';
 
 declare const __BUILD__: string; // the version the app shows, from vite.config.ts
 
@@ -65,6 +65,7 @@ export function mountHistory(root: HTMLElement): void {
       : `ล้างรหัสผ่านทุกมิเตอร์ในเครื่องนี้ใช่ไหม? ${count} ยังอยู่`)) return;
     if (busy()) return;
     await wipe(all);
+    if (all) localStorage.removeItem(CONNECTED);
     root.dispatchEvent(new Event('wiped', { bubbles: true })); // the screens still hold the old data: the app reloads
   };
   const failed = (e: Error) => alert(`ทำไม่สำเร็จ (${e.message})`);
@@ -72,7 +73,7 @@ export function mountHistory(root: HTMLElement): void {
   wipeRow.append(btn('ล้างเฉพาะรหัสผ่าน', () => void clear(false).catch(failed)), btn('ล้างทุกอย่าง', () => void clear(true).catch(failed)));
   const pick = h('div'); pick.className = 'row';
   pick.append(h('span', 'ย้อนหลัง'), days, evBtn, loadBtn, allBtn);
-  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
+  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
     h('h3', 'ตรวจไฟรั่ว'), h('p', 'วัดให้ครบทั้ง 3 สภาพ โดยให้เจ้าของบ้านเป็นผู้ปลดโหลดและเมนเบรกเกอร์'), leakRow, status, view,
     h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), btn('สำรองทั้งหมด (ไฟล์เดียว)', () => void backup().catch(failed)), list,
     h('h3', 'ล้างข้อมูลในเครื่องนี้'), wipeRow);
@@ -116,7 +117,7 @@ export function mountHistory(root: HTMLElement): void {
     shared.waiting = false;
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
-      status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน';
+      status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน';
       for (const b of buttons) b.disabled = false;
       return;
     }
@@ -212,7 +213,7 @@ export function mountHistory(root: HTMLElement): void {
       stopped = true;
       await saving.catch(() => {});
       await refreshList().catch(() => {});
-      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept.size ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept.size} ชุด` : ''}`;
+      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด "เชื่อมต่อ" ที่หน้า สด ใหม่${kept.size ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept.size} ชุด` : ''}`;
       try { if (shared.client === c) await shared.end?.(msg); } // after Stop, a newer session is not ours to end
       finally { status.textContent = msg; }
     } finally {

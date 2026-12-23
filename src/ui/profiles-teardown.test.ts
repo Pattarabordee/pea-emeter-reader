@@ -17,6 +17,6 @@ describe('profile read failure', () => {
     root.querySelector('button')!.click();
     await vi.waitFor(() => expect(end).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(shared.busy).toBe(false));
-    expect(root.querySelector('.status')!.textContent).toContain('reconnect');
+    expect(root.querySelector('.status')!.textContent).toContain('กด "เชื่อมต่อ" ที่หน้า สด ใหม่');
   });
 });
