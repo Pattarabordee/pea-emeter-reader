@@ -13,6 +13,7 @@ export type SimOptions = {
   failConnects?: number; // the first connects fail
   pieceBytes?: number; // size of one notification
   replyMs?: number; // before an answer starts
+  dropped?: () => number; // rows a full buffer has pushed out: every entry number moves down by this
   maxRows?: number; // rows per answer, whatever was asked
   hangUpOnPassword?: boolean; // a wrong password is answered by dropping the link
 };
@@ -155,7 +156,7 @@ export function installSimMeter(o: SimOptions) {
     // selective access by entry: 01 02 02 04 | 06 from(4) | 06 to(4) | ...
     const from = access[0] ? num(5) : 1, to = Math.min(total, access[0] ? num(10) : total, from + (o.maxRows ?? total) - 1);
     const out: number[] = [];
-    for (let i = from; i <= to; i++) out.push(0x02, cols.length, ...cols.flatMap(([, , cell]) => cell(i)));
+    for (let i = from; i <= to; i++) out.push(0x02, cols.length, ...cols.flatMap(([, , cell]) => cell(i + (o.dropped?.() ?? 0))));
     return [0x01, ...len(Math.max(0, to - from + 1)), ...out];
   }
 
