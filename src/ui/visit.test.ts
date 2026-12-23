@@ -111,6 +111,87 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(sets(await v.read('กราฟแรงดัน + ไฟล์ SAP'))).toEqual([['load', 100, expect.any(String)]]);
   });
 
+  it('loses no row when a full buffer moves during a plain read', async () => {
+    let asked = 0, dropped = 0;
+    const v = await visit({ rows: { [LOAD]: 300 }, dropped: () => dropped, fault: (_, obis, attr) => { if (obis === LOAD && attr === 2 && ++asked === 3) dropped++; return undefined; } });
+    const [r] = await v.read('กราฟแรงดัน + ไฟล์ SAP');
+    expect(sets([r])).toEqual([['load', 300, undefined]]);
+    expect(r.profile.rows.every((x, i, a) => !i || x[0]! - a[i - 1][0]! === 900_000)).toBe(true);
+  });
+
+  describe('goes on with a load profile that was cut off', () => {
+    const LOAD_BUTTON = 'กราฟแรงดัน + ไฟล์ SAP';
+    /** 100 of 300 rows, then the meter is gone; `between` happens before the second visit's Connect. */
+    async function twice(between: (state: { dropped: number; asked: (n: number) => 'cut' | void }, cut: SavedRead) => unknown) {
+      const state = { dropped: 0, asked: (_: number): 'cut' | void => {} }, rowsAsked: number[] = [];
+      let gone = false, buffers = 0;
+      const v = await visit({ rows: { [LOAD]: 300 }, dropped: () => state.dropped, fault: (_, obis, attr) => {
+        if (obis === LOAD && attr === 2) { rowsAsked.push(1); if (++buffers === 5 || state.asked(rowsAsked.length) === 'cut') gone = true; }
+        return gone ? 'drop' : undefined;
+      } });
+      const [cut] = await v.read(LOAD_BUTTON);
+      expect(cut.profile.rows).toHaveLength(100);
+      gone = false; rowsAsked.length = 0; await between(state, cut);
+      v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000);
+      const reads = await v.read(LOAD_BUTTON), gets = rowsAsked.length;
+      const again = async () => { gone = false; state.asked = () => {}; v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(10_000); return v.read(LOAD_BUTTON); };
+      return { cut, reads, gets: () => gets, again };
+    }
+    const gapless = (r: SavedRead) => r.profile.rows.every((x, i, a) => !i || x[0]! - a[i - 1][0]! === 900_000);
+
+    it('asks only for the rest and completes the same saved read', async () => {
+      const { cut, reads, gets } = await twice(() => {});
+      expect(sets(reads)).toEqual([['load', 300, undefined]]);
+      expect(reads[0].id).toBe(cut.id);
+      expect(gapless(reads[0])).toBe(true);
+      expect(gets()).toBe(2 + 8); // two rows to find the place, then 200 rows by 25
+    });
+
+    it('finds the place again after new rows came in and a full buffer dropped old ones', async () => {
+      const { reads } = await twice((s) => { s.dropped = 7; });
+      expect(sets(reads)).toEqual([['load', 307, undefined]]); // the 7 dropped rows were saved before
+      expect(gapless(reads[0])).toBe(true);
+    });
+
+    it('reads everything again, beside the old rows, when they are not in the meter any more', async () => {
+      const { reads } = await twice((s) => { s.dropped = 150; });
+      expect(sets(reads)).toEqual([['load', 300, undefined], ['load', 100, expect.any(String)]]);
+      expect(gapless(reads[0])).toBe(true);
+    });
+
+    const change = async (r: SavedRead, edit: (rows: SavedRead['profile']['rows']) => void) => {
+      edit(r.profile.rows);
+      const { saveRead } = await import('../store/db');
+      const saved = saveRead(r);
+      await vi.advanceTimersByTimeAsync(100);
+      await saved;
+    };
+
+    it('does not continue with a last row whose values differ', async () => {
+      const { reads } = await twice((_, cut) => change(cut, (rows) => { rows[99][2] = 1; }));
+      expect(reads.map((r) => r.profile.rows.length)).toEqual([300, 100]);
+    });
+
+    it('does not complete saved rows that have a hole before the first row it can check', async () => {
+      const { reads } = await twice((s, cut) => { s.dropped = 30; return change(cut, (rows) => { rows.splice(10, 1); }); });
+      expect(reads.map((r) => r.profile.rows.length)).toEqual([300, 99]);
+    });
+
+    it('loses no row when the buffer moves between finding the place and reading on', async () => {
+      const { reads } = await twice((s) => { s.asked = (n) => { if (n === 3 || n === 6) s.dropped++; }; });
+      expect(sets(reads)).toEqual([['load', 300, undefined]]);
+      expect(gapless(reads[0])).toBe(true);
+    });
+
+    it('cut off again while going on, keeps all rows in the same read and goes on once more', async () => {
+      const { cut, reads, again } = await twice((s) => { s.asked = (n) => (n === 5 ? 'cut' : undefined); });
+      expect(reads.map((r) => [r.id, r.profile.rows.length, !!r.profile.error])).toEqual([[cut.id, 150, true]]);
+      const done = await again();
+      expect(sets(done)).toEqual([['load', 300, undefined]]);
+      expect(gapless(done[0])).toBe(true);
+    });
+  });
+
   it('Stop during the connect leaves nothing running', async () => {
     const v = await visit({ failConnects: 1 });
     v.press(v.live, 'Stop / Disconnect'); await vi.advanceTimersByTimeAsync(1000);

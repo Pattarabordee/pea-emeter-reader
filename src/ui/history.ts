@@ -51,6 +51,7 @@ export function mountHistory(root: HTMLElement): void {
     h('h3', 'ตรวจไฟรั่ว'), h('p', 'วัดให้ครบทั้ง 3 สภาพ โดยให้เจ้าของบ้านเป็นผู้ปลดโหลดและเมนเบรกเกอร์'), leakRow, status, view,
     h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), list);
 
+  let reading = false; // a read may be going on with a saved one: deleting that would only bring it back
   const show = (r: SavedRead) => {
     const p = r.profile;
     const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`;
@@ -64,7 +65,7 @@ export function mountHistory(root: HTMLElement): void {
       download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
-    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว`));
+    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'load' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };
@@ -75,7 +76,7 @@ export function mountHistory(root: HTMLElement): void {
       const d = h('div'); d.className = 'row';
       d.append(h('span', `${time(r.at)} · ${r.name} · ${kindName(r.profile)} ${r.profile.rows.length} แถว${r.profile.error ? ' (ไม่ครบ)' : ''}`),
         btn('ดู', () => show(r)),
-        btn('ลบ', () => { if (r.id != null && confirm('ลบข้อมูลนี้ออกจากเครื่อง?')) void deleteRead(r.id).then(refreshList); }));
+        btn('ลบ', () => { if (reading) alert('กำลังอ่านมิเตอร์อยู่ ลบได้เมื่ออ่านเสร็จ'); else if (r.id != null && confirm('ลบข้อมูลนี้ออกจากเครื่อง?')) void deleteRead(r.id).then(refreshList); }));
       return d;
     }) : [h('p', 'ยังไม่มี')]));
   };
@@ -93,15 +94,17 @@ export function mountHistory(root: HTMLElement): void {
       for (const b of buttons) b.disabled = false;
       return;
     }
-    shared.busy = true;
+    shared.busy = reading = true;
     let last = Date.now(), stall: ReturnType<typeof setInterval> | undefined, stopped = false, failed = 0;
-    let rec: SavedRead | undefined, saving: Promise<void> = Promise.resolve(), kept = 0;
+    let rec: SavedRead | undefined, saving: Promise<void> = Promise.resolve(), cutOff: SavedRead[] = [];
+    const kept = new Set<SavedRead>();
+    const continued = (p: ProfileData) => cutOff.find((r) => r.profile.rows[0] === p.rows[0]); // the saved read `p` goes on from
     // Saved after every chunk under one id, so a closed page or a dead phone loses at most the last chunk.
     const save = (p: ProfileData, error?: string): Promise<void> => {
       if (!p.rows.length) return Promise.resolve();
-      if (!rec) { rec = { at: Date.now(), mac: m.mac, name: m.name, profile: p }; }
+      if (!rec) rec = { id: continued(p)?.id, at: Date.now(), mac: m.mac, name: m.name, profile: p };
       const r = rec, profile = structuredClone({ ...p, error });
-      saving = saving.catch(() => {}).then(async () => { r.profile = profile; const fresh = r.id == null; r.id = await saveRead(r); if (fresh) kept++; });
+      saving = saving.catch(() => {}).then(async () => { r.profile = profile; if (r.id == null) delete r.id; r.id = await saveRead(r); kept.add(r); });
       return saving;
     };
     const finish = async (p: ProfileData) => {
@@ -122,13 +125,18 @@ export function mountHistory(root: HTMLElement): void {
       const name = kind === 'log' ? `log ${obis}` : KIND[kind], start = Date.now();
       last = start;
       status.textContent = `กำลังเตรียมอ่าน ${name}…`;
+      const known = m.mac || /\d{8}/.test(m.name); // an off-list meter without its number in the name could be any meter
+      cutOff = kind !== 'load' || !known ? [] : (await listReads().catch(() => []))
+        .filter((r) => r.profile.kind === 'load' && r.profile.error && r.profile.rows.length && r.mac === m.mac && r.name === m.name)
+        .sort((a, b) => b.profile.rows.length - a.profile.rows.length);
       const p = await readProfile(c, kind, m.type, max, obis, (got, total, part) => {
         if (stopped) return;
         last = Date.now();
-        const left = Math.round(((last - start) / got) * (total - got) / 60000);
-        status.textContent = `${name}: อ่านแล้ว ${got}/${total} แถว${left ? ` เหลือประมาณ ${left} นาที` : ''}`;
+        const had = continued(part)?.profile.rows.length ?? 0;
+        const left = got > had ? Math.round(((last - start) / (got - had)) * (total - got) / 60000) : 0;
+        status.textContent = `${name}: ${had ? `ต่อจากแถวที่ ${had} ` : ''}อ่านแล้ว ${got}/${total} แถว${left ? ` เหลือประมาณ ${left} นาที` : ''}`;
         save(part, UNFINISHED).catch((e) => { status.textContent = `บันทึกลงเครื่องไม่ได้ (${(e as Error).message})`; });
-      });
+      }, cutOff.map((r) => r.profile));
       if (stopped) return p;
       await finish(p);
       if (p.error) carryOn(p.error); else failed = 0;
@@ -170,7 +178,7 @@ export function mountHistory(root: HTMLElement): void {
           for (const o of objects) if (o.classId === 7 && !known.has(o.obis)) await add('log', null, o.obis);
         }
         const secs = Math.round((Date.now() - t0) / 1000);
-        return (kept ? `เสร็จ บันทึกแล้ว ${kept} ชุด ใน ${secs} วินาที` : 'ไม่มีข้อมูลในช่วงนี้') + (refused.length ? ` · อ่านไม่ได้: ${refused.join(', ')}` : '');
+        return (kept.size ? `เสร็จ บันทึกแล้ว ${kept.size} ชุด ใน ${secs} วินาที` : 'ไม่มีข้อมูลในช่วงนี้') + (refused.length ? ` · อ่านไม่ได้: ${refused.join(', ')}` : '');
       })();
       status.textContent = await Promise.race([work, watchdog]);
     } catch (e) {
@@ -178,14 +186,14 @@ export function mountHistory(root: HTMLElement): void {
       stopped = true;
       await saving.catch(() => {});
       await refreshList().catch(() => {});
-      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept} ชุด` : ''}`;
+      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept.size ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept.size} ชุด` : ''}`;
       try { if (shared.client === c) await shared.end?.(msg); } // after Stop, a newer session is not ours to end
       finally { status.textContent = msg; }
     } finally {
       clearInterval(stall);
       document.removeEventListener('visibilitychange', keepAwake);
       void lock?.release().catch(() => {});
-      shared.busy = false;
+      shared.busy = reading = false;
       for (const b of buttons) b.disabled = false;
     }
   };

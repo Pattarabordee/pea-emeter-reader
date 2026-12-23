@@ -1,5 +1,6 @@
 import type { DlmsClient } from '../dlms/client';
-import { getCaptureObjects, getCapturePeriod, getEntriesInUse } from '../dlms/profile';
+import { getCaptureObjects, getCapturePeriod, getEntriesInUse, readRowsByEntry } from '../dlms/profile';
+import { decodeRow } from './decode';
 import { readRange } from './read';
 import { billingTemplate, eventTemplate, loadTemplate, verifyCapture, type ColumnSpec, type Reading } from './templates';
 
@@ -40,11 +41,32 @@ export async function loadRowsPerDay(client: DlmsClient): Promise<number> {
   return Math.ceil(86400 / (Number.isFinite(period) && period > 0 ? period : 900));
 }
 
+/** Where a cut-off read goes on. Entry numbers move when a full buffer drops its oldest rows, so the place is found by
+ *  content: the first wanted row must be among the saved ones, and the last saved row must stand as many entries later
+ *  as it does in the saved read (rows are saved without gaps). Both are compared whole, clock and values.
+ *  The count says nothing about saved rows from before the first wanted one: a time gap there refuses the saved read. */
+async function resumePoint(partials: ProfileData[], from: number, entries: number, periodSec: number,
+  row: (entry: number) => Promise<{ read: Reading[]; cells: ProfileData['rows'][0] } | undefined>) {
+  const first = await row(from);
+  if (first?.cells[0] == null) return undefined; // no clock: nothing to recognise a row by
+  for (const { rows } of partials) {
+    const at = rows.findIndex((r) => JSON.stringify(r) === JSON.stringify(first.cells));
+    const last = from + rows.length - 1 - at;
+    if (at < 0 || last > entries) continue;
+    if (rows.slice(0, at).some((r, i) => r[0] == null || rows[i + 1][0]! - r[0] > (periodSec || 900) * 1000)) continue;
+    const end = last === from ? first : await row(last);
+    if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read };
+  }
+  return undefined;
+}
+
 /** One profile: capture objects, per-column scaler_unit, then entries (the last `maxEntries`, or all when null).
  *  Never throws: a failure is returned as `error`, and the rows read before it are kept. `onRows` gets the
- *  same object after every chunk, so a caller that gives up (timeout) still has the partial read. */
+ *  same object after every chunk, so a caller that gives up (timeout) still has the partial read.
+ *  `partials` = earlier reads of this meter that were cut off: the first one that fits is continued, not read again;
+ *  its row objects are then the start of the result's `rows`. */
 export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1 | 3, maxEntries: number | null, logObis = '',
-  onRows?: (n: number, total: number, partial: ProfileData) => void): Promise<ProfileData> {
+  onRows?: (n: number, total: number, partial: ProfileData) => void, partials: ProfileData[] = []): Promise<ProfileData> {
   // A 'log' has no template: verifyCapture derives its columns from the meter's own capture_objects.
   const { obis, template } = kind === 'log' ? { obis: logObis, template: (): ColumnSpec[] => [] } : PROFILES[kind];
   const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [] };
@@ -65,12 +87,22 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
     const shape = (rows: Reading[][]) => rows.map((r) => [clockAt >= 0 ? r[clockAt].value : null, ...r.filter((_, i) => i !== clockAt).map((x) => x.value)]);
     out.entries = await getEntriesInUse(client, obis);
     const from = maxEntries == null ? 1 : Math.max(1, out.entries - maxEntries + 1);
-    const want = out.entries - from + 1;
     if (out.entries) {
-      const rows = await readRange(client, obis, cols, from, out.entries, {
-        onChunk: (n, soFar) => { out.rows = shape(soFar); onRows?.(n, want, out); },
+      const fits = partials.filter((p) => p.obis === obis && JSON.stringify(p.columns) === JSON.stringify(out.columns));
+      const row = async (entry: number) => {
+        const rows = await readRowsByEntry(client, obis, entry, 1);
+        const read = decodeRow(rows[0]?.t === 'structure' ? rows[0].v : [], cols);
+        return rows.length === 1 ? { read, cells: shape([read])[0] } : undefined;
+      };
+      const had = fits.length ? await resumePoint(fits, from, out.entries, out.periodSec, row).catch((e) => { if (client.lost) throw e; return undefined; }) : undefined;
+      const kept = had?.rows ?? [], start = had?.next ?? from, want = kept.length + out.entries - start + 1;
+      out.rows = kept;
+      if (had) onRows?.(kept.length, want, out);
+      const rows = await readRange(client, obis, cols, start, out.entries, {
+        after: had?.after,
+        onChunk: (n, soFar) => { out.rows = [...kept, ...shape(soFar)]; onRows?.(kept.length + n, want, out); },
       });
-      out.rows = shape(rows);
+      out.rows = [...kept, ...shape(rows)];
     }
   } catch (e) {
     out.error = (e as Error).message;
