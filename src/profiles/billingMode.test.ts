@@ -345,6 +345,34 @@ describe('readBillingMode', () => {
     expect(await clocks(mac)).toEqual(range(1, 48));
   });
 
+  it.each([[151, 'before'], [203, 'among']])('a re-read cut off is not joined to rows the meter overwrote since, newer queued rows or not (oldest now %s)', async (first) => {
+    const mac = `M-redo-${first}`;
+    await db.appendPending(mac, range(201, 205).map((c) => saved(c)), { from: 196, to: 200 });
+    await expect(readBillingMode(cutMeter(200, 6, 60).client, mac, 1)).rejects.toThrow('link lost'); // no marker: from row 6
+    expect((await db.getPending(mac))!.unchecked).toBe(true); // 56..200 are not read yet
+    await readBillingMode(cutMeter(200, first).client, mac, 1);
+    expect((await clocks(mac)).slice(0, 51)).toEqual([...range(6, 55), clockAt(first === 203 ? 201 : 151)]);
+    expect((await db.getPending(mac))!.unchecked).toBe(true);
+  });
+
+  it('a re-read cut off and continued is whole, with one row whose clock is unreadable held once', async () => {
+    const mac = 'M-redo-nan';
+    const at = (cut: number) => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 100 }, (n) => { if (n > cut) throw new Error('link lost'); return n === 60 ? NaN : clockAt(n); }).client;
+    await readBillingMode(at(100), mac, 1);
+    await db.clearProgress(mac);
+    await expect(readBillingMode(at(55), mac, 1)).rejects.toThrow('link lost');
+    await readBillingMode(at(100), mac, 1);
+    expect(await db.getPending(mac)).toMatchObject({ unchecked: false, from: 1, to: 100 });
+    expect((await db.getPending(mac))!.rows).toHaveLength(100);
+  });
+
+  it('a clock set back far does not pass a hole for a queue that starts later', async () => {
+    const mac = 'M-back-hole';
+    await db.appendPending(mac, range(301, 350).map((c) => saved(c)), { from: 1, to: 50 });
+    await readBillingMode(cutMeter(100, 200).client, mac, 1); // 200..299: later rows, an earlier clock
+    expect((await db.getPending(mac))!.unchecked).toBe(true);
+  });
+
   it('a row with the same clock but other values is not taken for the marked one', async () => {
     const mac = 'M-other-row';
     await readBillingMode(cutMeter(30, 1).client, mac, 1);
