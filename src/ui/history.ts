@@ -6,7 +6,7 @@ import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
 import { deleteRead, listPending, listReads, saveRead, wipe, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
-import { CONNECTED, linkFree, shared } from './live';
+import { CONNECTED, linkFree, noScaleText, shared } from './live';
 
 declare const __BUILD__: string; // the version the app shows, from vite.config.ts
 
@@ -95,6 +95,7 @@ export function mountHistory(root: HTMLElement): void {
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
     if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless && p.rows.length >= TAIL ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
+    if (p.noScale) parts.push(h('p', noScaleText(p.noScale)));
     if (unchecked(p)) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย'));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));

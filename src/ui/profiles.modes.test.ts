@@ -26,7 +26,7 @@ beforeEach(() => {
 
 describe('fast read modes', () => {
   it('จดบิล shows counts + pending; Export only downloads, and clearing is a separate confirmed step', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false });
+    m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false, noScale: [] });
     m.getPending.mockResolvedValue({ rows: [[], [], [], []], from: 1, to: 4 });
     btn(root, 'จดบิล (เร็ว)').click();
     await vi.waitFor(() => expect(root.textContent).toContain('โหลดใหม่ 3 แถว'));
@@ -46,11 +46,11 @@ describe('fast read modes', () => {
     vi.unstubAllGlobals();
     expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_billing_\d{4}-\d\d-\d\d\.json$/);
     expect(m.download.mock.calls[0][1]).not.toContain('secret');
-    expect(root.querySelector('.status')!.textContent).not.toContain('คำเตือน');
+    expect(root.textContent).not.toContain('คำเตือน');
   });
 
   it('a file says which meter was read, also when another one is connected or none by then', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, unchecked: true });
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [], unchecked: true });
     m.getPending.mockResolvedValue(undefined);
     m.read24hVoltage.mockResolvedValue({ rows: [[rd('clock', 0), rd('voltageL1Avg', 230)]], periodSec: 900, unchecked: false });
     for (const [button, later] of [['จดบิล (เร็ว)', { name: 'B', mac: 'BB', type: 1 }], ['แรงดัน 24 ชม.', undefined]] as const) {
@@ -69,7 +69,7 @@ describe('fast read modes', () => {
   });
 
   it('a press while the live poll holds the link waits its turn instead of being dropped', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false });
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] });
     m.getPending.mockResolvedValue(undefined);
     shared.busy = true;
     btn(root, 'จดบิล (เร็ว)').click();
@@ -79,8 +79,36 @@ describe('fast read modes', () => {
     await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledTimes(1));
   });
 
+  it('a queue with unchecked rows says so on screen and in the file, also after a clean read', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, unchecked: false, noScale: ['kwhImport'] });
+    m.getPending.mockResolvedValue({ rows: [[]], from: 1, to: 1, unchecked: true });
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+    const doubt = [...root.querySelectorAll('p')].find((p) => p.textContent!.includes('ยืนยันไม่ได้'))!;
+    expect(doubt.hidden).toBe(false);
+    expect(root.textContent).toContain('อ่านตัวคูณจากมิเตอร์ไม่ได้: หน่วยรับไฟ');
+    btn(root, 'ส่งออกไฟล์').click();
+    await vi.waitFor(() => expect(m.download).toHaveBeenCalled());
+    expect(JSON.parse(m.download.mock.calls[0][1]).meta).toMatchObject({ unchecked: true, noScale: ['kwhImport'] });
+  });
+
+  it('presses of one quick read while it waits or runs make one read', async () => {
+    let end: (v: unknown) => void = () => {};
+    m.readBillingMode.mockReturnValue(new Promise((r) => { end = r; }));
+    m.getPending.mockResolvedValue(undefined);
+    shared.busy = true;
+    for (let i = 0; i < 4; i++) btn(root, 'จดบิล (เร็ว)').click();
+    shared.busy = false;
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledTimes(1));
+    btn(root, 'จดบิล (เร็ว)').click();
+    end({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] });
+    await vi.waitFor(() => expect(shared.busy).toBe(false));
+    await new Promise((r) => setTimeout(r, 250));
+    expect(m.readBillingMode).toHaveBeenCalledTimes(1);
+  });
+
   const offList = (name: string) => { shared.meter = { name, mac: '', type: 1, descriptor: 'd', password: 'secret' } as never; };
-  const read = { billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false };
+  const read = { billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] };
 
   it('an off-list meter is told apart by the number in its advertised name, also in the file name and on reset', async () => {
     offList('GK009900000001');
@@ -107,10 +135,10 @@ describe('fast read modes', () => {
   });
 
   it('จดบิล shows the layout warning when the live layout differs', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: true });
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: true, noScale: [] });
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('คำเตือน: คอลัมน์ในมิเตอร์ไม่ตรง'));
+    await vi.waitFor(() => expect(root.textContent).toContain('คำเตือน: คอลัมน์ในมิเตอร์ไม่ตรง'));
   });
 
   it('แรงดัน 24 ชม. draws rows and exports wide CSV with missing never 0', async () => {

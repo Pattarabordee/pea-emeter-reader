@@ -17,6 +17,7 @@ export type ProfileColumn = { key: string; obis: string; unit: string; scaler: n
 export type ProfileData = {
   kind: ProfileKind | 'live'; note?: string; obis: string; error?: string; periodSec: number; entries: number;
   columns: ProfileColumn[]; rows: (number | null)[][]; // rows[i][0] = epoch ms, then one cell per column
+  noScale?: string[]; // keys of columns whose scale the meter would not give: their values are raw
   gapless?: true; // every request was checked against the rows before it. Limit: of a run of equal rows, some may still be missing
 };
 
@@ -36,10 +37,11 @@ export async function scalerUnitOf(client: DlmsClient, classId: number, obis: st
   }
 }
 
-/** A profile's columns as this meter captures them, each scaled as the meter declares. ok = the layout is the template's. */
-export async function scaledColumns(client: DlmsClient, obis: string, template: ColumnSpec[]): Promise<{ ok: boolean; columns: ColumnSpec[] }> {
+/** A profile's columns as this meter captures them, each scaled as the meter declares. ok = the layout is the template's.
+ *  noScale = keys of registers whose scale could not be read: raw values, with no unit claimed for them. */
+export async function scaledColumns(client: DlmsClient, obis: string, template: ColumnSpec[]): Promise<{ ok: boolean; columns: ColumnSpec[]; noScale: string[] }> {
   const objects = await getCaptureObjects(client, obis);
-  const { ok, columns } = verifyCapture(template, objects), cols = [...columns];
+  const { ok, columns } = verifyCapture(template, objects), cols = [...columns], noScale: string[] = [];
   for (const [i, c] of cols.entries()) {
     if (c.kind === 'datetime') continue;
     // Voltage registers (1.0.{12,32,52,72}.x) are x0.01 on PEA meters whatever the meter declares (field: logs
@@ -47,8 +49,9 @@ export async function scaledColumns(client: DlmsClient, obis: string, template: 
     if (/^1\.\d+\.(12|32|52|72)\.\d+\.\d+\.255$/.test(c.obis)) { cols[i] = { ...c, scaler: -2, unit: 'V' }; continue; }
     const su = await scalerUnitOf(client, objects[i]?.classId ?? 0, c.obis);
     if (su) cols[i] = { ...c, scaler: su.scaler, unit: su.unit || c.unit };
+    else if ([3, 4, 5].includes(objects[i]?.classId)) { cols[i] = { ...c, scaler: 0, unit: '' }; noScale.push(c.key); }
   }
-  return { ok, columns: cols };
+  return { ok, columns: cols, noScale };
 }
 
 /** Rows per day of the load profile (capture period; 15 min when unreadable). */
@@ -89,7 +92,8 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
   const out: ProfileData = { kind, obis, periodSec: 0, entries: 0, columns: [], rows: [], gapless: true };
   try {
     out.periodSec = await getCapturePeriod(client, obis).catch((e) => { if (client.lost) throw e; return 0; });
-    const cols = (await scaledColumns(client, obis, template(type))).columns;
+    const { columns: cols, noScale } = await scaledColumns(client, obis, template(type));
+    if (noScale.length) out.noScale = noScale;
     const clockAt = cols.findIndex((c) => c.kind === 'datetime');
     out.columns = cols.filter((_, i) => i !== clockAt).map((c) => ({ key: c.key, obis: c.obis, unit: c.unit, scaler: c.scaler }));
     const shape = (rows: Reading[][]) => rows.map((r) => [clockAt >= 0 ? r[clockAt].value : null, ...r.filter((_, i) => i !== clockAt).map((x) => x.value)]);

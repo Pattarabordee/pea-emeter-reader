@@ -46,7 +46,7 @@ describe('data on the device', () => {
     expect(file.app).toBe('test-build');
     expect(file.exportedAt).toMatch(/\+07:00$/);
     expect(file.reads).toMatchObject([{ mac: MAC, name: '9900000001', profile }]);
-    expect(file.pending).toEqual([{ key: MAC, rows, from: 1, to: 1 }]);
+    expect(file.pending).toEqual([{ key: MAC, rows, from: 1, to: 1, unchecked: false }]);
     for (const secret of [PASSWORD, 'password', 'บ้าน', '13.7501', '100.4912']) expect(text).not.toContain(secret);
   });
 

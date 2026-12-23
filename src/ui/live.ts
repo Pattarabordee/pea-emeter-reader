@@ -20,7 +20,9 @@ const LABEL: Record<string, string> = {
   kwhImport: 'หน่วยรับไฟ', kwhExport: 'หน่วยจ่ายไฟ', kwhAbsolute: 'หน่วยรวม', kwhNet: 'หน่วยสุทธิ',
   maxDemandImport: 'ความต้องการสูงสุด (รับ)', maxDemandExport: 'ความต้องการสูงสุด (จ่าย)', demandImport: 'ความต้องการ (รับ)', demandExport: 'ความต้องการ (จ่าย)',
 };
-const label = (key: string) => LABEL[key] ?? key.replace(/^voltageL(\d)(Min|Avg)?$/, (_, l, k) => `แรงดัน L${l}${k === 'Min' ? ' ต่ำสุด' : k === 'Avg' ? ' เฉลี่ย' : ''}`);
+/** What the screens say of columns whose scale the meter would not give. */
+export const noScaleText = (keys: string[]) => `อ่านตัวคูณจากมิเตอร์ไม่ได้: ${keys.map((k) => label(k)).join(', ')} เป็นค่าดิบ ยังไม่ใช่หน่วยจริง`;
+export const label = (key: string) => LABEL[key] ?? key.replace(/^voltageL(\d)(Min|Avg)?$/, (_, l, k) => `แรงดัน L${l}${k === 'Min' ? ' ต่ำสุด' : k === 'Avg' ? ' เฉลี่ย' : ''}`);
 
 /** Pure: value+unit, OBIS and raw per row. A missing reading shows "—", never 0. */
 export function renderReadings(el: HTMLElement, readings: Reading[]): void {
@@ -152,6 +154,7 @@ export function mountLive(root: HTMLElement): void {
     ? `มิเตอร์ปฏิเสธ รหัสผ่านอาจไม่ถูก: ตรวจรหัสก่อน อย่าลองซ้ำหลายครั้ง (${(e as Error).message})`
     : (e as Error).message === 'link lost'
     ? 'Bluetooth หลุดและต่อใหม่ไม่ได้: เข้าใกล้มิเตอร์แล้วกด "เชื่อมต่อ" ใหม่' : `เกิดข้อผิดพลาด (${(e as Error).message})`);
+  const sameMeter = new Set<string>(); // MAC + advertised name the user said belong together
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: { transport: BleTransport; client: DlmsClient } | undefined;
 
@@ -209,10 +212,11 @@ export function mountLive(root: HTMLElement): void {
       const digits = (s?: string) => s?.match(/\d{8,}/)?.[0];
       const seen = digits(name), wanted = listed && !offList.checked ? [listed.name, serials.get(listed.mac)].map(digits).filter((s): s is string => !!s) : [];
       if (seen && wanted.length && !wanted.some((w) => seen.endsWith(w) || w.endsWith(seen))
-        && !confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
+        && !sameMeter.has(listed!.mac + name) && !confirm(`เลือก ${name} ในหน้าต่าง Bluetooth แต่มิเตอร์ที่ตั้งไว้คือ ${listed!.name} ข้อมูลจะถูกบันทึกเป็นของ ${listed!.name} เป็นเครื่องเดียวกันใช่ไหม?`)) {
         transport.disconnect();
         throw new Error(`ยกเลิก: ${name} ไม่ใช่ ${listed!.name}`);
       }
+      if (listed) sameMeter.add(listed.mac + name);
       // Off-list meter has no MAC (Web Bluetooth hides it); label it by the advertised name and don't persist the password.
       const m: MeterEntry = listed && !offList.checked ? listed
         : { name: name || 'มิเตอร์นอกรายชื่อ', mac: '', password: pw.value, type: Number(typeSel.value) as 1 | 3, descriptor: 'นอกรายชื่อ (สแกน)' };

@@ -32,7 +32,7 @@ describe('progress + pending stores', () => {
   it('appendPending/getPending/removePending', async () => {
     const mac = 'AA:BB:CC:00:00:02';
     await appendPending(mac, [r(1), r(2), r(3)], { from: 1, to: 3 });
-    expect(await getPending(mac)).toEqual({ rows: [r(1), r(2), r(3)], from: 1, to: 3 });
+    expect(await getPending(mac)).toEqual({ rows: [r(1), r(2), r(3)], from: 1, to: 3, unchecked: false });
     await removePending(mac, (await getPending(mac))!.rows);
     expect(await getPending(mac)).toBeUndefined();
   });
@@ -41,6 +41,6 @@ describe('progress + pending stores', () => {
     const mac = 'AA:BB:CC:00:00:03';
     await appendPending(mac, [r(1), r(2), r(3)], { from: 1, to: 3 });
     await appendPending(mac, [r(20), r(30), r(4)], { from: 2, to: 4 });
-    expect(await getPending(mac)).toEqual({ rows: [r(1), r(20), r(30), r(4)], from: 1, to: 4 });
+    expect(await getPending(mac)).toEqual({ rows: [r(1), r(20), r(30), r(4)], from: 1, to: 4, unchecked: false });
   });
 });

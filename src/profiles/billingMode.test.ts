@@ -120,6 +120,44 @@ describe('readBillingMode', () => {
     expect(r.unchecked).toBe(false);
   });
 
+  /** A load register that answers with this scaler, or refuses. */
+  const scale = (client: DlmsClient, obis: string, scaler: number | null): DlmsClient => ({ get: async (c: number, o: string, attr: number, a?: SelectiveAccess): Promise<DlmsData> => {
+    if (o === obis && attr === 3) { if (scaler === null) throw new Error('data-access-result 3'); return { t: 'structure', v: [{ t: 'i8', v: scaler }, { t: 'enum', v: 27 }] } as DlmsData; }
+    return client.get(c, o, attr, a);
+  } }) as unknown as DlmsClient;
+  const demand = '1.0.1.27.0.255';
+
+  it('gives rows queued raw by an older version the scale of the meter, but not when the meter refuses it', async () => {
+    const mac = 'M-old-queue';
+    const row1 = saved(clockAt(1)).map((r) => (r.obis === demand ? { ...r, raw: 1003, value: 1003, missing: false } : r));
+    await db.appendPending(mac, [row1], { from: 1, to: 1 });
+    await db.setProgress(mac, { lastEntry: 1, lastClock: clockAt(1) });
+    const meter1 = fake({ [BILLING]: 0, [PQ]: 0, [LOAD]: 1 }).client;
+    const cell = async () => (await db.getPending(mac))!.rows[0].find((r) => r.obis === demand);
+    expect((await readBillingMode(scale(meter1, demand, -3), mac, 1)).noScale).not.toContain('demandImport');
+    expect(await cell()).toMatchObject({ raw: 1003, value: 1.003, unit: 'W', scaler: -3 });
+    expect((await readBillingMode(scale(meter1, demand, null), mac, 1)).noScale).toContain('demandImport');
+    expect(await cell()).toMatchObject({ value: 1.003, unit: 'W' });
+  });
+
+  it('a queue stays unchecked until the unchecked rows are gone, also one from an older version', async () => {
+    const mac = 'M-doubt';
+    await db.appendPending(mac, [saved(null)], { from: 1, to: 1, unchecked: true });
+    await db.appendPending(mac, [saved(clockAt(2))], { from: 2, to: 2 });
+    const all = (await db.getPending(mac))!;
+    expect(all.unchecked).toBe(true);
+    await db.removePending(mac, all.rows);
+    await db.appendPending(mac, [saved(clockAt(3))], { from: 3, to: 3 });
+    expect((await db.getPending(mac))!.unchecked).toBe(false);
+    const d = await new Promise<IDBDatabase>((r) => { const q = indexedDB.open('emeter'); q.onsuccess = () => r(q.result); });
+    const tx = d.transaction('pending', 'readwrite');
+    tx.objectStore('pending').put({ entries: [[1, saved(clockAt(1))], [2, saved(clockAt(2))]] }, 'M-live-version');
+    await new Promise((r) => { tx.oncomplete = r; }); d.close();
+    expect((await db.getPending('M-live-version'))!.unchecked).toBe(true);
+    await db.removePending('M-live-version', [saved(clockAt(1))]);
+    expect((await db.getPending('M-live-version'))!.unchecked).toBe(true);
+  });
+
   it('writes progress only after pending resolves', async () => {
     const mac = 'M-order';
     const order: string[] = [];

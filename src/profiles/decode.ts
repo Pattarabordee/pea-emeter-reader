@@ -8,6 +8,8 @@ function cellDate(cell: DlmsData | undefined): DlmsDateTime | null {
   return null;
 }
 
+export const scaled = (raw: number, scaler: number) => (scaler < 0 ? raw / 10 ** -scaler : raw * 10 ** scaler);
+
 /** Cells are matched to columns by position. Unreadable/absent cells are missing (value null), never 0. */
 export function decodeRow(row: DlmsData[], cols: ColumnSpec[]): Reading[] {
   return cols.map((s, i): Reading => {
@@ -21,6 +23,6 @@ export function decodeRow(row: DlmsData[], cols: ColumnSpec[]): Reading[] {
       return { ...base, raw: ms, value: ms, missing: false };
     }
     if (!cell || !('v' in cell) || typeof cell.v !== 'number') return miss;
-    return { ...base, raw: cell.v, value: s.scaler < 0 ? cell.v / 10 ** -s.scaler : cell.v * 10 ** s.scaler, missing: false };
+    return { ...base, raw: cell.v, value: scaled(cell.v, s.scaler), missing: false };
   });
 }

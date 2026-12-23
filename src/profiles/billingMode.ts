@@ -1,6 +1,6 @@
 import type { DlmsClient } from '../dlms/client';
 import { getEntriesInUse } from '../dlms/profile';
-import { appendPending, getProgress, setProgress } from '../store/db';
+import { appendPending, getProgress, rescalePending, setProgress } from '../store/db';
 import { scaledColumns } from './history';
 import { readRange } from './read';
 import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Reading } from './templates';
@@ -14,7 +14,7 @@ const full = async (client: DlmsClient, obis: string, cols: ColumnSpec[], onUnch
 
 /** Mode A: Billing + PQ are snapshots re-read in full; Load is read as a delta since the stored marker. */
 export async function readBillingMode(client: DlmsClient, mac: string /* meterKey */, type: 1 | 3): Promise<{
-  billing: Reading[][]; pq: Reading[][]; loadAdded: Reading[][]; fullReread: boolean; nothingNew: boolean; layoutWarning: boolean; unchecked: boolean;
+  billing: Reading[][]; pq: Reading[][]; loadAdded: Reading[][]; fullReread: boolean; nothingNew: boolean; layoutWarning: boolean; unchecked: boolean; noScale: string[];
 }> {
   let unchecked = false;
   const onUnchecked = () => { unchecked = true; };
@@ -25,6 +25,7 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
   const billing = await full(client, BILLING, vb.columns, onUnchecked);
   const pq = await full(client, PQ, vp.columns, onUnchecked);
   const cols = vl.columns;
+  await rescalePending(mac, cols.filter((c) => c.kind !== 'datetime' && !vl.noScale.includes(c.key)));
   const E = await getEntriesInUse(client, LOAD);
   const p = await getProgress(mac);
   let from = 1, fullReread = false, nothingNew = false, after: Reading[][] | undefined;
@@ -34,12 +35,14 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
     else if (E === p.lastEntry) nothingNew = true;
     else { from = p.lastEntry + 1; after = [row]; }
   }
-  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked });
+  let loadUnchecked = false;
+  const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked: () => { loadUnchecked = true; } });
   if (loadAdded.length) {
-    await appendPending(mac, loadAdded, { from, to: E });
+    await appendPending(mac, loadAdded, { from, to: E, unchecked: loadUnchecked });
     const lastClock = loadAdded[loadAdded.length - 1][0].value;
     // an unreadable clock can't anchor the next delta check, so leave the marker alone and re-read next visit
     if (lastClock !== null) await setProgress(mac, { lastEntry: E, lastClock });
   }
-  return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning, unchecked };
+  return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning, unchecked: unchecked || loadUnchecked,
+    noScale: [...new Set([...vb.noScale, ...vp.noScale, ...vl.noScale])] };
 }

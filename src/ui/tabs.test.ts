@@ -44,3 +44,16 @@ it('a tab pressed while the link is in use clears the old rows, waits, and then 
   shared.busy = false;
   await vi.waitFor(() => expect(root.textContent).toContain('โหลด (Load profile): หน้า 1/2'));
 });
+
+it('of the tabs pressed while waiting the last one is read, and arrows with nothing to page are off', async () => {
+  connect(11);
+  expect([...root.querySelectorAll('button')].find((b) => b.textContent === '›')!.disabled).toBe(true);
+  shared.busy = true;
+  press('บิล (Billing)');
+  await new Promise((r) => setTimeout(r, 50));
+  press('โหลด (Load profile)');
+  shared.busy = false;
+  await vi.waitFor(() => expect(root.textContent).toContain('หน้า 1/2'));
+  await new Promise((r) => setTimeout(r, 250));
+  expect(root.textContent).toContain('โหลด (Load profile): หน้า 1/2');
+});
