@@ -116,7 +116,7 @@ describe('fast read modes', () => {
     m.readBillingMode.mockResolvedValue(read);
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1, expect.any(Function)));
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1, expect.any(Function), expect.any(Function)));
     await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
     btn(root, 'ส่งออกไฟล์').click();
     await vi.waitFor(() => expect(m.download.mock.calls[0]?.[0]).toMatch(/^GK009900000001_billing_/));
