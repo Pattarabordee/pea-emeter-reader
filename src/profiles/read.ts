@@ -10,8 +10,9 @@ const MAX_MOVED = 5; // rows a full buffer may drop between two requests; a mete
  *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves.
  *  A full buffer drops its oldest row when a new one comes in, so every entry number moves down by one, also mid-read.
  *  Each request therefore starts at the last row already read (`after` = the row before fromEntry, for the first one);
- *  when another row answers there, the numbers have moved and the read follows them. Rows without a clock can't tell:
- *  `onUnchecked` is called before such a request. */
+ *  when another row answers there, the numbers have moved and the read follows them. A meter that gives one row per
+ *  answer has no room for that: up to CHUNK rows are read one by one, and kept once the row before them still stands
+ *  where it did. Rows without a clock can't tell: `onUnchecked` is called before such a request. */
 export async function readRange(
   client: DlmsClient, obis: string, cols: ColumnSpec[], fromEntry: number, toEntry: number,
   opts?: { after?: Reading[]; onUnchecked?: () => void; onFallback?: () => void; onChunk?: (rowsSoFar: number, rows: Reading[][]) => void },
@@ -19,10 +20,11 @@ export async function readRange(
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
   const clockAt = cols.findIndex((c) => c.kind === 'datetime');
-  let last = opts?.after, moved = 0, overlap = true;
+  let last = opts?.after, moved = 0;
+  const same = (a: Reading[], b?: Reading[]) => JSON.stringify(a) === JSON.stringify(b);
   try {
     for (let from = fromEntry; from <= toEntry;) {
-      const again = overlap && last && clockAt >= 0 && last[clockAt].value != null ? 1 : 0;
+      const again = last && clockAt >= 0 && last[clockAt].value != null ? 1 : 0;
       if (last && !again) opts?.onUnchecked?.();
       const want = Math.min(CHUNK, toEntry - from + 1) + again;
       let rows = await readRowsByEntry(client, obis, from - again, want);
@@ -30,13 +32,23 @@ export async function readRange(
         if (last || rows.length < toEntry) throw new Error(`profile: asked for ${want} rows, got ${rows.length}`);
         rows = rows.slice(fromEntry - 1, toEntry);
       }
-      const page = rows.map((r) => decodeRow(r.t === 'structure' ? r.v : [], cols));
-      if (again && page.length && JSON.stringify(page.shift()) !== JSON.stringify(last)) {
+      const decode = (rs: typeof rows) => rs.map((r) => decodeRow(r.t === 'structure' ? r.v : [], cols));
+      const page = decode(rows);
+      let stands = !again || !page.length || same(page.shift()!, last);
+      if (stands && again && rows.length === 1) {
+        for (let e = from; e < from + want - 1; e++) {
+          const one = decode(await readRowsByEntry(client, obis, e, 1));
+          if (one.length !== 1) throw new Error(`profile: no rows from entry ${e} of ${toEntry}`);
+          page.push(one[0]);
+        }
+        const [before] = decode(await readRowsByEntry(client, obis, from - 1, 1));
+        stands = !!before && same(before, last);
+      }
+      if (!stands) {
         if (++moved > MAX_MOVED || from <= 2) throw new Error('profile: the rows do not go on from the last one read');
         from--; toEntry--;
         continue;
       }
-      if (again && rows.length === 1) { overlap = false; continue; } // one row per answer: no room for the row already read
       if (!page.length) throw new Error(`profile: no rows from entry ${from} of ${toEntry}`);
       from += page.length; // a meter may cap the rows per answer
       last = page[page.length - 1];

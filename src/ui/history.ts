@@ -66,6 +66,7 @@ export function mountHistory(root: HTMLElement): void {
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
     if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind !== 'live' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
+    if (!p.gapless && p.kind !== 'live' && p.rows.length) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย ถ้าต้องใช้ครบ ให้อ่านใหม่อีกครั้ง'));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };

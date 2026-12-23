@@ -197,14 +197,29 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
       expect((await twice((s) => { s.dropped = 7; })).reads[0].profile.gapless).toBe(true);
     });
 
-    it('does not mark a read gapless that was built on an unmarked one', async () => {
+    it('reads again beside a load profile an older version saved without checking it', async () => {
       const old = await twice((s, cut) => { s.dropped = 7; delete cut.profile.gapless; return change(cut, () => {}); });
-      expect(old.reads.map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[307, undefined]]);
+      expect(old.reads.map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[300, true], [100, undefined]]);
     });
 
-    it('marks no read gapless when the meter gives one row per answer', async () => {
-      const v = await visit({ maxRows: 1, rows: { [LOAD]: 30 } });
-      expect((await v.read(LOAD_BUTTON)).map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[30, undefined]]);
+    it('loses no row when the meter gives one row per answer and its buffer moves', async () => {
+      let asked = 0, dropped = 0;
+      const v = await visit({ maxRows: 1, rows: { [LOAD]: 60 }, dropped: () => dropped, fault: (_, obis, attr) => { if (obis === LOAD && attr === 2 && ++asked === 40) dropped++; return undefined; } });
+      const [r] = await v.read(LOAD_BUTTON);
+      expect([r.profile.rows.length, r.profile.gapless, gapless(r)]).toEqual([60, true, true]);
+      expect(v.hist.textContent).not.toContain('ยืนยันไม่ได้');
+    });
+
+    it('says so on a read that nothing could check', async () => {
+      const { cut } = await twice(() => {});
+      delete cut.profile.gapless; delete cut.profile.error;
+      const { saveRead } = await import('../store/db');
+      void saveRead(cut); await vi.advanceTimersByTimeAsync(100);
+      const hist = document.createElement('div');
+      (await import('./history')).mountHistory(hist);
+      await vi.advanceTimersByTimeAsync(100);
+      [...hist.querySelectorAll('button')].find((b) => b.textContent === 'ดู')!.click();
+      expect(hist.textContent).toContain('ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน');
     });
 
     it('reads events again when equal ones make the place unclear', async () => {
