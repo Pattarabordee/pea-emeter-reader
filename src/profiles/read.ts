@@ -10,10 +10,11 @@ const MAX_MOVED = 5; // rows a full buffer may drop between two requests; a mete
  *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves.
  *  A full buffer drops its oldest row when a new one comes in, so every entry number moves down by one, also mid-read.
  *  Each request therefore starts at the last row already read (`after` = the row before fromEntry, for the first one);
- *  when another row answers there, the numbers have moved and the read follows them. Rows without a clock can't tell. */
+ *  when another row answers there, the numbers have moved and the read follows them. Rows without a clock can't tell:
+ *  `onUnchecked` is called before such a request. */
 export async function readRange(
   client: DlmsClient, obis: string, cols: ColumnSpec[], fromEntry: number, toEntry: number,
-  opts?: { after?: Reading[]; onFallback?: () => void; onChunk?: (rowsSoFar: number, rows: Reading[][]) => void },
+  opts?: { after?: Reading[]; onUnchecked?: () => void; onFallback?: () => void; onChunk?: (rowsSoFar: number, rows: Reading[][]) => void },
 ): Promise<Reading[][]> {
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
@@ -22,6 +23,7 @@ export async function readRange(
   try {
     for (let from = fromEntry; from <= toEntry;) {
       const again = overlap && last && clockAt >= 0 && last[clockAt].value != null ? 1 : 0;
+      if (last && !again) opts?.onUnchecked?.();
       const want = Math.min(CHUNK, toEntry - from + 1) + again;
       let rows = await readRowsByEntry(client, obis, from - again, want);
       if (rows.length > want) { // the meter ignored the range: usable only when it sent the whole buffer

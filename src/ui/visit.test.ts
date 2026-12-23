@@ -193,6 +193,25 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
       });
     }
 
+    it('keeps the gapless mark when it goes on with a gapless read', async () => {
+      expect((await twice((s) => { s.dropped = 7; })).reads[0].profile.gapless).toBe(true);
+    });
+
+    it('does not mark a read gapless that was built on an unmarked one', async () => {
+      const old = await twice((s, cut) => { s.dropped = 7; delete cut.profile.gapless; return change(cut, () => {}); });
+      expect(old.reads.map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[307, undefined]]);
+    });
+
+    it('marks no read gapless when the meter gives one row per answer', async () => {
+      const v = await visit({ maxRows: 1, rows: { [LOAD]: 30 } });
+      expect((await v.read(LOAD_BUTTON)).map((r) => [r.profile.rows.length, r.profile.gapless])).toEqual([[30, undefined]]);
+    });
+
+    it('reads events again when equal ones make the place unclear', async () => {
+      const { reads } = await twice((_, cut) => change(cut, (rows) => { rows[1] = [...rows[0]]; }), '0.0.99.98.0.255', 'log แรงดันตก');
+      expect(sizes(reads)).toEqual([300, 100]);
+    });
+
     it('takes a power cut in a gapless load profile for what it is', async () => {
       const { reads } = await twice((s, cut) => { s.dropped = 30; return change(cut, (rows) => { rows.splice(10, 1); }); });
       expect(sizes(reads)).toEqual([329]);

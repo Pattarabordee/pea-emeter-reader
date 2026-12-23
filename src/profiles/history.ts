@@ -52,12 +52,14 @@ async function resumePoint(partials: ProfileData[], from: number, entries: numbe
   const first = await row(from);
   if (first?.cells[0] == null) return undefined; // no clock: nothing to recognise a row by
   for (const { rows, gapless } of partials) {
-    const at = rows.findIndex((r) => JSON.stringify(r) === JSON.stringify(first.cells));
+    const same = rows.flatMap((r, i) => (JSON.stringify(r) === JSON.stringify(first.cells) ? [i] : []));
+    if (same.length !== 1) continue; // not there, or equal events: no telling which one this is
+    const at = same[0];
     const last = from + rows.length - 1 - at;
-    if (at < 0 || last > entries || rows[rows.length - 1][0] == null) continue;
+    if (last > entries || rows[rows.length - 1][0] == null) continue;
     if (rows.slice(0, at).some((r, i) => r[0] == null || (!gapless && (kind !== 'load' || rows[i + 1][0]! - r[0] > (periodSec || 900) * 1000)))) continue;
     const end = last === from ? first : await row(last);
-    if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read };
+    if (JSON.stringify(end?.cells) === JSON.stringify(rows[rows.length - 1])) return { rows, next: last + 1, after: end!.read, gapless: gapless || !at };
   }
   return undefined;
 }
@@ -99,9 +101,11 @@ export async function readProfile(client: DlmsClient, kind: ProfileKind, type: 1
       const had = fits.length ? await resumePoint(fits, from, out.entries, out, row).catch((e) => { if (client.lost) throw e; return undefined; }) : undefined;
       const kept = had?.rows ?? [], start = had?.next ?? from, want = kept.length + out.entries - start + 1;
       out.rows = kept;
+      if (had && !had.gapless) delete out.gapless;
       if (had) onRows?.(kept.length, want, out);
       const rows = await readRange(client, obis, cols, start, out.entries, {
         after: had?.after,
+        onUnchecked: () => { delete out.gapless; },
         onChunk: (n, soFar) => { out.rows = [...kept, ...shape(soFar)]; onRows?.(kept.length + n, want, out); },
       });
       out.rows = [...kept, ...shape(rows)];
