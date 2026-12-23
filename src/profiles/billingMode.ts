@@ -1,6 +1,6 @@
 import type { DlmsClient } from '../dlms/client';
 import { getEntriesInUse } from '../dlms/profile';
-import { appendPending, content, getProgress, moveEntries, rescalePending, setProgress, type Progress } from '../store/db';
+import { appendPending, content, finishPending, getProgress, moveEntries, rescalePending, setProgress, type Progress } from '../store/db';
 import { asProfile, scaledColumns, TAIL, type ProfileData } from './history';
 import { readRange } from './read';
 import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Reading } from './templates';
@@ -72,7 +72,7 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
     if (saved && rows[saved - 1] !== newest) saved = 0; // the read has started over
     if (rows.length <= saved) return;
     const to = from + rows.length - 1, last = rows[rows.length - 1];
-    await appendPending(mac, rows.slice(saved), { from: from + saved, to, unchecked: loadUnchecked, again: from === 1 && saved > 0 });
+    await appendPending(mac, rows.slice(saved), { from: from + saved, to, unchecked: loadUnchecked });
     saved = rows.length; newest = last; savedAt = Date.now();
     // an unreadable clock can't anchor the next delta check, so leave the marker alone and re-read next visit
     if (last[0].value !== null) await setProgress(mac, { lastEntry: to, lastClock: last[0].value, tail: [...before, ...rows.slice(-TAIL).map(content)].slice(-TAIL) });
@@ -83,6 +83,7 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
     return Date.now() - savedAt >= SAVE_MS ? save(rows) : undefined;
   } }).catch(async (e) => { await save(got).catch(() => {}); throw e; });
   await save(loadAdded); // a meter that refuses by-entry reads sends all rows at once, without a chunk
+  await finishPending(mac);
   return { billing, pq, loadAdded, fullReread, nothingNew, layoutWarning, unchecked: unchecked || loadUnchecked,
     noScale: [...new Set([...vb.noScale, ...vp.noScale, ...vl.noScale])] };
 }
