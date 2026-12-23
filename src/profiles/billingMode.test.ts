@@ -5,6 +5,7 @@ import type { DlmsData } from '../dlms/types';
 import type { SelectiveAccess } from '../dlms/get';
 import * as db from '../store/db';
 import { readBillingMode } from './billingMode';
+import { decodeRow } from './decode';
 import { billingTemplate, eventTemplate, loadTemplate } from './templates';
 
 const obisBytes = (o: string): DlmsData => ({ t: 'octet', v: Uint8Array.from(o.split('.').map(Number)) });
@@ -16,6 +17,9 @@ const BILLING = '1.0.98.1.0.255', LOAD = '1.0.99.1.0.255', PQ = '0.0.99.98.0.255
 const T0 = Date.UTC(2026, 0, 1);
 const clockAt = (n: number) => T0 + n * 900000;
 const row = (n: number): DlmsData => ({ t: 'structure', v: [{ t: 'datetime', v: { date: new Date(clockAt(n)), missing: false } }] });
+
+/** A load row as an earlier visit queued it. */
+const saved = (at: number | null) => decodeRow([{ t: 'datetime', v: { date: new Date(at ?? NaN), missing: at === null } }], loadTemplate(1));
 
 function fake(counts: Record<string, number>, clockOf: (n: number) => number = clockAt, capture?: (obis: string) => DlmsData) {
   const calls: Array<{ obis: string; attr: number; access?: SelectiveAccess }> = [];
@@ -56,7 +60,7 @@ describe('readBillingMode', () => {
     const r = await readBillingMode(client, mac, 1);
     expect(r.loadAdded).toHaveLength(3);
     expect(r.fullReread || r.nothingNew).toBe(false);
-    expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [6, 8]]);
+    expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [5, 8]]);
     expect(calls.filter((c) => c.obis === BILLING && c.attr === 2)).toHaveLength(1);
     expect(calls.filter((c) => c.obis === PQ && c.attr === 2)).toHaveLength(1);
     expect(await db.getProgress(mac)).toEqual({ lastEntry: 8, lastClock: clockAt(8) });
@@ -103,6 +107,69 @@ describe('readBillingMode', () => {
     expect(r.layoutWarning).toBe(true);
   });
 
+  it('scales a register as the meter declares, as the history screen does', async () => {
+    const { client } = fake({ [BILLING]: 1, [PQ]: 0, [LOAD]: 0 });
+    const get = client.get.bind(client), energy = '1.0.1.8.0.255';
+    client.get = (async (c: number, obis: string, attr: number, a?: SelectiveAccess): Promise<DlmsData> => {
+      if (obis === energy && attr === 3) return { t: 'structure', v: [{ t: 'i8', v: -3 }, { t: 'enum', v: 30 }] } as DlmsData;
+      if (obis === BILLING && attr === 2) return { t: 'array', v: [{ t: 'structure', v: [{ t: 'null' }, { t: 'u32', v: 1234568 }] }] } as DlmsData;
+      return get(c, obis, attr, a);
+    }) as DlmsClient['get'];
+    const r = await readBillingMode(client, 'M-scale', 1);
+    expect(r.billing[0].find((x) => x.obis === energy)).toMatchObject({ value: 1234.568, unit: 'Wh', raw: 1234568 });
+    expect(r.unchecked).toBe(false);
+  });
+
+  /** A load register that answers with this scaler, or refuses. */
+  const scale = (client: DlmsClient, obis: string, scaler: number | null): DlmsClient => ({ get: async (c: number, o: string, attr: number, a?: SelectiveAccess): Promise<DlmsData> => {
+    if (o === obis && attr === 3) { if (scaler === null) throw new Error('data-access-result 3'); return { t: 'structure', v: [{ t: 'i8', v: scaler }, { t: 'enum', v: 27 }] } as DlmsData; }
+    return client.get(c, o, attr, a);
+  } }) as unknown as DlmsClient;
+  const demand = '1.0.1.27.0.255';
+
+  it('gives rows queued raw by an older version the scale of the meter, but not when the meter refuses it', async () => {
+    const mac = 'M-old-queue';
+    const row1 = saved(clockAt(1)).map((r) => (r.obis === demand ? { ...r, raw: 1003, value: 1003, missing: false } : r));
+    await db.appendPending(mac, [row1], { from: 1, to: 1 });
+    await db.setProgress(mac, { lastEntry: 1, lastClock: clockAt(1) });
+    const meter1 = fake({ [BILLING]: 0, [PQ]: 0, [LOAD]: 1 }).client;
+    const cell = async () => (await db.getPending(mac))!.rows[0].find((r) => r.obis === demand);
+    expect((await readBillingMode(scale(meter1, demand, -3), mac, 1)).noScale).not.toContain('demandImport');
+    expect(await cell()).toMatchObject({ raw: 1003, value: 1.003, unit: 'W', scaler: -3 });
+    expect((await readBillingMode(scale(meter1, demand, null), mac, 1)).noScale).toContain('demandImport');
+    expect(await cell()).toMatchObject({ value: 1.003, unit: 'W' });
+  });
+
+  it('units that older versions guessed are gone from saved reads and queues, and those rows can still be cleared', async () => {
+    const column = { key: 'demandImport', obis: demand, unit: 'kW', scaler: 0 };
+    await db.saveRead({ mac: 'M', name: '9900000001', at: 1, profile: { kind: 'load', obis: LOAD, periodSec: 900, entries: 1, columns: [column], rows: [[0, 873000]] } } as never);
+    expect((await db.listReads())[0].profile).toMatchObject({ columns: [{ unit: '' }], noScale: ['demandImport'] });
+    const row = saved(clockAt(1)).map((r) => (r.obis === demand ? { ...r, raw: 1003, value: 1003, unit: 'kW', missing: false } : r));
+    await db.appendPending('M-guess', [row], { from: 1, to: 1 });
+    const { rows } = (await db.getPending('M-guess'))!;
+    expect(rows[0].find((r) => r.obis === demand)).toMatchObject({ raw: 1003, unit: '' });
+    await db.removePending('M-guess', rows);
+    expect(await db.getPending('M-guess')).toBeUndefined();
+  });
+
+  it('a queue stays unchecked until the unchecked rows are gone, also one from an older version', async () => {
+    const mac = 'M-doubt';
+    await db.appendPending(mac, [saved(null)], { from: 1, to: 1, unchecked: true });
+    await db.appendPending(mac, [saved(clockAt(2))], { from: 2, to: 2 });
+    const all = (await db.getPending(mac))!;
+    expect(all.unchecked).toBe(true);
+    await db.removePending(mac, all.rows);
+    await db.appendPending(mac, [saved(clockAt(3))], { from: 3, to: 3 });
+    expect((await db.getPending(mac))!.unchecked).toBe(false);
+    const d = await new Promise<IDBDatabase>((r) => { const q = indexedDB.open('emeter'); q.onsuccess = () => r(q.result); });
+    const tx = d.transaction('pending', 'readwrite');
+    tx.objectStore('pending').put({ entries: [[1, saved(clockAt(1))], [2, saved(clockAt(2))]] }, 'M-live-version');
+    await new Promise((r) => { tx.oncomplete = r; }); d.close();
+    expect((await db.getPending('M-live-version'))!.unchecked).toBe(true);
+    await db.removePending('M-live-version', [saved(clockAt(1))]);
+    expect((await db.getPending('M-live-version'))!.unchecked).toBe(true);
+  });
+
   it('writes progress only after pending resolves', async () => {
     const mac = 'M-order';
     const order: string[] = [];
@@ -114,17 +181,62 @@ describe('readBillingMode', () => {
     expect(order).toEqual(['pending', 'progress']);
   });
 
-  it('full re-read drops stale pending entries above the new E', async () => {
+  it('full re-read keeps unexported rows the meter no longer holds, also newer ones', async () => {
     const mac = 'M-stale';
-    const old = (n: number) => row(n).t === 'structure' ? [{ key: 'clock', obis: '0.0.1.0.0.255', raw: n, scaler: 0, unit: '', value: n, missing: false }] : [];
-    await db.appendPending(mac, Array.from({ length: 9 }, (_, i) => old(i + 1)), { from: 1, to: 9 });
+    await db.appendPending(mac, Array.from({ length: 9 }, (_, i) => saved(clockAt(i + 1))), { from: 1, to: 9 });
     await db.setProgress(mac, { lastEntry: 9, lastClock: 12345 });
     const r = await readBillingMode(fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 4 }).client, mac, 1);
     expect(r.fullReread).toBe(true);
     const pend = await db.getPending(mac);
     expect(pend).toMatchObject({ from: 1, to: 4 });
-    expect(pend?.rows).toHaveLength(4);
-    expect(pend?.rows[0][0].value).toBe(clockAt(1));
+    expect(pend?.rows.map((r) => r[0].value)).toEqual([5, 6, 7, 8, 9, 1, 2, 3, 4].map(clockAt));
+  });
+
+  const clocks = async (mac: string) => (await db.getPending(mac))!.rows.map((r) => r[0].value);
+  const meter = (n: number, first: number) => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: n }, (i) => clockAt(first + i - 1)).client;
+
+  it('a full re-read keeps unexported rows the buffer has dropped, also over a second one', async () => {
+    const mac = 'M-ring';
+    await db.appendPending(mac, [1, 2, 3, 4].map((n) => saved(clockAt(n))), { from: 1, to: 4 });
+    await db.setProgress(mac, { lastEntry: 4, lastClock: 12345 });
+    expect((await readBillingMode(meter(3, 3), mac, 1)).fullReread).toBe(true); // holds rows 3..5 now
+    expect(await clocks(mac)).toEqual([1, 2, 3, 4, 5].map(clockAt));
+    await db.setProgress(mac, { lastEntry: 3, lastClock: 12345 });
+    await readBillingMode(meter(2, 5), mac, 1);
+    expect(await clocks(mac)).toEqual([1, 2, 3, 4, 5, 6].map(clockAt));
+  });
+
+  it('skips no row when a full buffer moves right after the marker was checked', async () => {
+    const mac = 'M-moves';
+    await db.setProgress(mac, { lastEntry: 5, lastClock: clockAt(5) });
+    let asked = 0;
+    const { client } = fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 8 });
+    const get = client.get.bind(client);
+    client.get = (async (c: number, obis: string, attr: number, a?: SelectiveAccess) => {
+      const moved = obis === LOAD && attr === 2 && ++asked > 1 && a?.kind === 'by-entry';
+      return get(c, obis, attr, moved ? { ...a, fromEntry: a.fromEntry + 1, toEntry: a.toEntry + 1 } : a);
+    }) as DlmsClient['get'];
+    expect((await readBillingMode(client, mac, 1)).loadAdded.map((r) => r[0].value)).toEqual([6, 7, 8].map(clockAt));
+  });
+
+  it('keeps every unexported row when the re-read finds an empty buffer', async () => {
+    const mac = 'M-empty';
+    await db.appendPending(mac, [saved(clockAt(1))], { from: 1, to: 1 });
+    await db.setProgress(mac, { lastEntry: 1, lastClock: clockAt(1) });
+    await readBillingMode(meter(0, 1), mac, 1);
+    expect(await clocks(mac)).toEqual([clockAt(1)]);
+  });
+
+  it('removes only the rows named, wherever they sit in the queue', async () => {
+    const mac = 'M-remove';
+    await db.appendPending(mac, [saved(1), saved(null)], { from: 1, to: 2 });
+    await db.appendPending(mac, [saved(clockAt(1))], { from: 1, to: 1 });
+    const file = (await db.getPending(mac))!.rows;
+    await db.appendPending(mac, [saved(clockAt(2))], { from: 2, to: 2 });
+    await db.removePending(mac, file);
+    expect(await clocks(mac)).toEqual([clockAt(2)]);
+    await db.removePending(mac, (await db.getPending(mac))!.rows);
+    expect(await db.getPending(mac)).toBeUndefined();
   });
 
   it('does not advance progress when appendPending rejects', async () => {

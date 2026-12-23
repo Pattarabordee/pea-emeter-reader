@@ -122,7 +122,8 @@ export function installSimMeter(o: SimOptions) {
     if (!associated) return;
     const next = a[1] === 2;
     const cls = (a[3] << 8) | a[4], obis = next ? 'next-block' : a.slice(5, 11).join('.'), attr = next ? 0 : a[11];
-    const fault = o.fault?.(++log.gets, obis, attr);
+    log.gets++;
+    const fault = o.fault?.(log.gets, obis, attr);
     if (fault === 'hang') { hung = true; return; }
     if (fault === 'drop') { setTimeout(gatt.disconnect, 1); return; }
     if (next) return reply(blocks.shift()!, fault);

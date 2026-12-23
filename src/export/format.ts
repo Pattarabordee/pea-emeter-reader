@@ -5,6 +5,10 @@ const BKK_MS = 7 * 3600 * 1000; // Asia/Bangkok has no DST
 
 export const bangkokIso = (epochMs: number): string => new Date(epochMs + BKK_MS).toISOString().slice(0, -1) + '+07:00';
 
+/** What one meter's stored marker, queue and files are filed under. An off-list meter has no MAC, so it needs a
+ *  number in its advertised name; undefined = it could be any meter. */
+export const meterKey = (mac: string, name: string): string | undefined => mac || (/\d{8}/.test(name) ? name : undefined);
+
 export const exportName = (mac: string, mode: 'billing' | 'voltage24h', now: number = Date.now()): string =>
   `${mac.replace(/[^0-9A-Za-z]/g, '-')}_${mode}_${bangkokIso(now).slice(0, 10)}`;
 

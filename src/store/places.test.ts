@@ -6,11 +6,11 @@ const HEAD = '﻿office,serial,mac,equipment,maker,batch,gis_match,tag,route,fee
 describe('parsePlaces', () => {
   it('reads columns by name and skips rows with a bad MAC or a position outside Thailand', () => {
     const text = [HEAD,
-      'pkn,6600000001,aa:bb:cc:dd:ee:01,1,IPOWER,R,1,t,1,F,D,1,17.39,103.76',
-      'pkn,6600000002,bad,1,IPOWER,R,1,t,1,F,D,1,17.39,103.76',
-      'pkn,6600000003,AA:BB:CC:DD:EE:03,1,K.Y.,R,0,t,1,F,D,3,0,0',
+      'pkn,9900000001,aa:bb:cc:dd:ee:01,1,IPOWER,R,1,t,1,F,D,1,17.39,103.76',
+      'pkn,9900000002,bad,1,IPOWER,R,1,t,1,F,D,1,17.39,103.76',
+      'pkn,9900000003,AA:BB:CC:DD:EE:03,1,K.Y.,R,0,t,1,F,D,3,0,0',
       ''].join('\r\n');
-    expect(parsePlaces(text)).toEqual([{ mac: 'AA:BB:CC:DD:EE:01', serial: '6600000001', maker: 'IPOWER', phase: '1', office: 'pkn', lat: 17.39, lon: 103.76 }]);
+    expect(parsePlaces(text)).toEqual([{ mac: 'AA:BB:CC:DD:EE:01', serial: '9900000001', maker: 'IPOWER', phase: '1', office: 'pkn', lat: 17.39, lon: 103.76 }]);
   });
 
   it('refuses a file without mac/lat/lon columns', () => {

@@ -23,6 +23,7 @@ export function mountApp(root: HTMLElement): void {
   const main = el('main');
   const nav = el('nav', 'tabbar');
   root.append(appbar, main, nav);
+  main.addEventListener('wiped', () => location.reload());
 
   const hasBt = 'bluetooth' in navigator;
   if (!hasBt) {
@@ -57,22 +58,22 @@ export function mountApp(root: HTMLElement): void {
   dl.addEventListener('click', () => { if (frameCount()) download('frames.jsonl', exportFrames() + '\n', 'application/x-ndjson'); });
   const clr = el('button', '', 'ล้าง frames');
   clr.addEventListener('click', clearFrames);
-  adv.append(el('summary', '', 'ขั้นสูง (debug)'), cbLabel, dl, clr);
   const bench = el('a', '', 'หน้าทดสอบ T1 (จับเวลาอ่านมิเตอร์)');
   bench.href = 'bench.html'; // relative, so it follows the Pages base path
   const benchP = el('p');
   benchP.append(bench);
-  live.append(adv, benchP, el('p', 'status', `รุ่น ${__BUILD__} · Icons by IconSaga · iconsaga.com`));
+  adv.append(el('summary', '', 'ขั้นสูง (debug)'), cbLabel, dl, clr, benchP);
+  live.append(adv, el('p', 'status', `รุ่น ${__BUILD__} · Icons by IconSaga · iconsaga.com`));
 
-  // Billing/Load/PQ click the profile tab buttons mountProfiles renders (first div of the section), in that order.
-  const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('div > button');
+  // Billing/Load/PQ click the profile tab buttons mountProfiles renders, in that order.
+  const profileBtns = () => stored.querySelectorAll<HTMLButtonElement>('.profile-tabs > button');
   const tabs: { icon: IconName; label: string; title: string; sec: HTMLElement; profileTab?: number }[] = [
     { icon: 'live', label: 'สด', title: 'อ่านค่าสด', sec: live },
     { icon: 'map', label: 'แผนที่', title: 'แผนที่มิเตอร์', sec: mapSec },
     { icon: 'history', label: 'ย้อนหลัง', title: 'ย้อนหลัง / ไฟล์ SAP', sec: hist },
-    { icon: 'bill', label: 'บิล', title: 'Billing profile', sec: stored, profileTab: 0 },
-    { icon: 'load', label: 'โหลด', title: 'Load profile', sec: stored, profileTab: 1 },
-    { icon: 'alert', label: 'PQ', title: 'Power Quality event', sec: stored, profileTab: 2 },
+    { icon: 'bill', label: 'บิล', title: 'บิลย้อนหลัง (Billing)', sec: stored, profileTab: 0 },
+    { icon: 'load', label: 'โหลด', title: 'กราฟโหลด (Load profile)', sec: stored, profileTab: 1 },
+    { icon: 'alert', label: 'PQ', title: 'เหตุการณ์คุณภาพไฟ (Power Quality)', sec: stored, profileTab: 2 },
   ];
   const selectTab = (i: number): void => {
     const t = tabs[i];

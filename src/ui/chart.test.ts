@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { chartSeries } from './chart';
+import { axisUnit, chartSeries } from './chart';
 import type { Reading } from '../profiles/templates';
 
 const clock = (value: number | null): Reading => ({ key: 'clock', obis: '0.0.1.0.0.255', raw: value, scaler: 0, unit: '', value, missing: value === null });
+
+it('an axis takes its unit from the readings, never assumes kW', () => {
+  const d = (unit: string): Reading => ({ key: 'demandImport', obis: '1.0.1.27.0.255', raw: 1003, scaler: 0, unit, value: 1003, missing: false });
+  expect([axisUnit([[d('W')], [d('W')]], 'demand'), axisUnit([[d('')]], 'demand'), axisUnit([[clock(0)]], 'demand')]).toEqual(['W', 'ค่าดิบ', '']);
+});
 
 describe('chartSeries labels', () => {
   it('formats the clock in Asia/Bangkok, not UTC', () => {

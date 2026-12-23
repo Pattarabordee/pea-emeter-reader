@@ -1,12 +1,14 @@
-import { loadRowsPerDay, PROFILES, readProfile, type ProfileData } from '../profiles/history';
+import { loadRowsPerDay, PROFILES, readProfile, type ProfileData, TAIL } from '../profiles/history';
 import { getObjectList, judgeLeak, LEAK_STATES, readSnapshot, type LeakState } from '../profiles/inspect';
 import { EVENT_CODE, isEventCodeObis, OVER_V, UNDER_V } from '../profiles/events';
 import { profileCsv, sapText } from '../export/profileFiles';
 import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
-import { deleteRead, listReads, saveRead, type SavedRead } from '../store/db';
+import { deleteRead, listPending, listReads, saveRead, wipe, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
-import { shared } from './live';
+import { CONNECTED, linkFree, noScaleText, shared } from './live';
+
+declare const __BUILD__: string; // the version the app shows, from vite.config.ts
 
 const STALL_MS = 150_000; // no new rows for this long = the meter stopped answering, also after the client's own reconnects
 const EVENTS_PER_DAY = 60; // generous; the newest N entries are read, so a quiet meter just returns fewer
@@ -24,6 +26,8 @@ const btn = (text: string, onclick: () => void) => Object.assign(h('button', tex
 const time = (ms: number | null | undefined) => (ms == null ? '—' : bangkokIso(ms).slice(0, 16).replace('T', ' '));
 const KIND: Record<ProfileData['kind'], string> = { event: 'log เหตุการณ์', load: 'Load profile', billing: 'Billing', live: 'ค่าสด', log: 'log' };
 const kindName = (p: ProfileData) => `${KIND[p.kind]}${p.kind === 'log' ? ` ${p.obis}` : ''}${p.note ? ` (${p.note})` : ''}`;
+
+const unchecked = (p: ProfileData) => !p.gapless && p.kind !== 'live' && p.rows.length > 0;
 
 /** Glue (Web Bluetooth link from the Live screen + IndexedDB): event log, voltage history, SAP file. GETs only.
  *  Every read is saved in this browser as soon as it ends (also a partial one), so nothing read in the field is lost. */
@@ -45,27 +49,54 @@ export function mountHistory(root: HTMLElement): void {
   const status = h('p'); status.className = 'status';
   const view = h('div');
   const list = h('div');
+  const backup = async () => {
+    const file = { app: __BUILD__, exportedAt: bangkokIso(Date.now()), reads: await listReads(), pending: await listPending() };
+    download(`emeter-backup_${file.exportedAt.slice(0, 16).replace('T', '_').replace(':', '')}.json`, JSON.stringify(file), 'application/json');
+  };
+  const clear = async (all: boolean) => {
+    const busy = () => {
+      if (!shared.client && !shared.busy && !shared.linking) return false;
+      alert('หยุดเชื่อมต่อมิเตอร์และรอให้อ่านเสร็จก่อน แล้วจึงล้างข้อมูล');
+      return true;
+    };
+    if (busy()) return;
+    const reads = (await listReads()).length, unsent = (await listPending()).reduce((n, q) => n + q.rows.length, 0);
+    const count = `ข้อมูลที่อ่านไว้ ${reads} ชุด และแถวที่ยังไม่ส่งออก ${unsent} แถว`;
+    if (!confirm(all
+      ? `ล้างทุกอย่างในเครื่องนี้: รายชื่อมิเตอร์ รหัสผ่าน พิกัด ${count} ใช่ไหม? กู้คืนไม่ได้`
+      : `ล้างรหัสผ่านทุกมิเตอร์ในเครื่องนี้ใช่ไหม? ${count} ยังอยู่`)) return;
+    if (busy()) return;
+    await wipe(all);
+    if (all) localStorage.removeItem(CONNECTED);
+    root.dispatchEvent(new Event('wiped', { bubbles: true })); // the screens still hold the old data: the app reloads
+  };
+  const failed = (e: Error) => alert(`ทำไม่สำเร็จ (${e.message})`);
+  const wipeRow = h('div'); wipeRow.className = 'row';
+  wipeRow.append(btn('ล้างเฉพาะรหัสผ่าน', () => void clear(false).catch(failed)), btn('ล้างทุกอย่าง', () => void clear(true).catch(failed)));
   const pick = h('div'); pick.className = 'row';
   pick.append(h('span', 'ย้อนหลัง'), days, evBtn, loadBtn, allBtn);
-  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
+  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
     h('h3', 'ตรวจไฟรั่ว'), h('p', 'วัดให้ครบทั้ง 3 สภาพ โดยให้เจ้าของบ้านเป็นผู้ปลดโหลดและเมนเบรกเกอร์'), leakRow, status, view,
-    h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), list);
+    h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), btn('สำรองทั้งหมด (ไฟล์เดียว)', () => void backup().catch(failed)), list,
+    h('h3', 'ล้างข้อมูลในเครื่องนี้'), wipeRow);
 
   let reading = false; // a read may be going on with a saved one: deleting that would only bring it back
   const show = (r: SavedRead) => {
     const p = r.profile;
-    const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`;
+    const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`, state = p.error ? '-incomplete' : unchecked(p) ? '-unchecked' : '';
     const actions = h('div'); actions.className = 'row';
-    actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
+    actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}${state}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
     if (p.kind === 'load') actions.append(btn('ดาวน์โหลดไฟล์ SAP', () => {
       const pea = /^\d{10}$/.test(r.name) ? r.name : prompt('เลข PEA ของมิเตอร์ (10 หลัก)', r.name)?.trim();
       if (!pea) return;
       const text = sapText(pea, p);
-      if (!text) { alert('ข้อมูลนี้ไม่มีคอลัมน์ demand kW (1.0.1.27) จึงทำไฟล์ SAP ไม่ได้'); return; }
-      download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}.txt`, text, 'text/plain');
+      if (!text) { alert('ทำไฟล์ SAP ไม่ได้: ข้อมูลนี้ไม่มีคอลัมน์ demand (1.0.1.27) หรือมิเตอร์ไม่ได้บอกตัวคูณ/หน่วยของคอลัมน์นี้'); return; }
+      download(`LP_${pea}_${bangkokIso(r.at).slice(0, 10).replace(/-/g, '')}${state}.txt`, text, 'text/plain');
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
-    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind !== 'live' ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ''}`));
+    if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless && p.rows.length >= TAIL ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
+    if (p.noScale) parts.push(h('p', noScaleText(p.noScale)));
+    if (unchecked(p)) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย'));
     parts.push(actions);
     view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };
@@ -74,7 +105,7 @@ export function mountHistory(root: HTMLElement): void {
     const all = await listReads();
     list.replaceChildren(...(all.length ? all.map((r) => {
       const d = h('div'); d.className = 'row';
-      d.append(h('span', `${time(r.at)} · ${r.name} · ${kindName(r.profile)} ${r.profile.rows.length} แถว${r.profile.error ? ' (ไม่ครบ)' : ''}`),
+      d.append(h('span', `${time(r.at)} · ${r.name} · ${kindName(r.profile)} ${r.profile.rows.length} แถว${r.profile.error ? ' (ไม่ครบ)' : unchecked(r.profile) ? ' (ยืนยันไม่ได้)' : ''}`),
         btn('ดู', () => show(r)),
         btn('ลบ', () => { if (reading) alert('กำลังอ่านมิเตอร์อยู่ ลบได้เมื่ออ่านเสร็จ'); else if (r.id != null && confirm('ลบข้อมูลนี้ออกจากเครื่อง?')) void deleteRead(r.id).then(refreshList); }));
       return d;
@@ -85,12 +116,10 @@ export function mountHistory(root: HTMLElement): void {
     const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
     for (const b of buttons) b.disabled = true;
     // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
-    shared.waiting = true;
-    for (let i = 0; shared.busy && i < 2100; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
-    shared.waiting = false;
+    if (shared.busy) await linkFree((t) => { status.textContent = t; });
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
-      status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน';
+      status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า สด ก่อน';
       for (const b of buttons) b.disabled = false;
       return;
     }
@@ -186,7 +215,7 @@ export function mountHistory(root: HTMLElement): void {
       stopped = true;
       await saving.catch(() => {});
       await refreshList().catch(() => {});
-      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept.size ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept.size} ชุด` : ''}`;
+      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด "เชื่อมต่อ" ที่หน้า สด ใหม่${kept.size ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept.size} ชุด` : ''}`;
       try { if (shared.client === c) await shared.end?.(msg); } // after Stop, a newer session is not ours to end
       finally { status.textContent = msg; }
     } finally {

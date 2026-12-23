@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { describe, expect, it } from 'vitest';
 import type { Reading } from '../profiles/templates';
-import { appendPending, clearPending, getPending, getProgress, listMeters, setProgress } from './db';
+import { appendPending, getPending, getProgress, listMeters, removePending, setProgress } from './db';
 
 const r = (n: number): Reading[] => [{ key: 'k', obis: '1.0.1.8.0.255', raw: n, scaler: 0, unit: '', value: n, missing: false }];
 const MAC = 'AA:BB:CC:00:00:01';
@@ -29,11 +29,11 @@ describe('progress + pending stores', () => {
     expect(await getProgress(MAC)).toEqual({ lastEntry: 5, lastClock: 123 });
   });
 
-  it('appendPending/getPending/clearPending', async () => {
+  it('appendPending/getPending/removePending', async () => {
     const mac = 'AA:BB:CC:00:00:02';
     await appendPending(mac, [r(1), r(2), r(3)], { from: 1, to: 3 });
-    expect(await getPending(mac)).toEqual({ rows: [r(1), r(2), r(3)], from: 1, to: 3 });
-    await clearPending(mac);
+    expect(await getPending(mac)).toEqual({ rows: [r(1), r(2), r(3)], from: 1, to: 3, unchecked: false });
+    await removePending(mac, (await getPending(mac))!.rows);
     expect(await getPending(mac)).toBeUndefined();
   });
 
@@ -41,6 +41,6 @@ describe('progress + pending stores', () => {
     const mac = 'AA:BB:CC:00:00:03';
     await appendPending(mac, [r(1), r(2), r(3)], { from: 1, to: 3 });
     await appendPending(mac, [r(20), r(30), r(4)], { from: 2, to: 4 });
-    expect(await getPending(mac)).toEqual({ rows: [r(1), r(20), r(30), r(4)], from: 1, to: 4 });
+    expect(await getPending(mac)).toEqual({ rows: [r(1), r(20), r(30), r(4)], from: 1, to: 4, unchecked: false });
   });
 });

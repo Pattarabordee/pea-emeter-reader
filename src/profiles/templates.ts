@@ -4,6 +4,10 @@ export type ColumnSpec = { key: string; obis: string; kind: 'datetime' | 'u8' | 
 /** datetime Readings: raw = value = ms since epoch (UTC instant), scaler 0, unit ''. */
 export type Reading = { key: string; obis: string; raw: number | null; scaler: number; unit: string; value: number | null; missing: boolean; error?: string; derived?: boolean }; // error: why a live read is missing; derived: computed, not read
 
+/** Only the templates say kW or kWh; a meter declares W or Wh. A value labelled so was never given a unit by its meter
+ *  (versions up to 2026-12-23 kept such values, raw). */
+export const isGuess = (unit: string) => unit === 'kW' || unit === 'kWh';
+
 export const CLOCK_OBIS = '0.0.1.0.0.255';
 const c = (key: string, obis: string, kind: ColumnSpec['kind'], scaler = 0, unit = ''): ColumnSpec => ({ key, obis, kind, scaler, unit });
 

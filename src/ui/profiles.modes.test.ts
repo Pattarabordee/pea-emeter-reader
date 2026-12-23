@@ -2,12 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
-  readBillingMode: vi.fn(), read24hVoltage: vi.fn(), getPending: vi.fn(), clearPending: vi.fn(async (_mac: string) => {}),
+  readBillingMode: vi.fn(), read24hVoltage: vi.fn(), getPending: vi.fn(),
+  removePending: vi.fn(async (_mac: string, _rows: unknown[]) => {}),
   clearProgress: vi.fn(async (_mac: string) => {}), download: vi.fn(), drawLoadChart: vi.fn(),
 }));
 vi.mock('../profiles/billingMode', () => ({ readBillingMode: m.readBillingMode }));
 vi.mock('../profiles/voltage24h', () => ({ read24hVoltage: m.read24hVoltage }));
-vi.mock('../store/db', () => ({ getPending: m.getPending, clearPending: m.clearPending, clearProgress: m.clearProgress }));
+vi.mock('../store/db', () => ({ getPending: m.getPending, clearProgress: m.clearProgress, removePending: m.removePending }));
 vi.mock('../export/export', async (o) => ({ ...(await o<object>()), download: m.download }));
 vi.mock('./chart', () => ({ drawLoadChart: m.drawLoadChart }));
 import { mountProfiles } from './profiles';
@@ -24,34 +25,127 @@ beforeEach(() => {
 });
 
 describe('fast read modes', () => {
-  it('จดบิล shows counts + pending; Export downloads then clears pending', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false });
+  it('จดบิล shows counts + pending; Export only downloads, and clearing is a separate confirmed step', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false, noScale: [] });
     m.getPending.mockResolvedValue({ rows: [[], [], [], []], from: 1, to: 4 });
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(root.textContent).toContain('Load added 3'));
-    expect(root.textContent).toContain('Pending backlog: 4 rows');
-    const order: string[] = [];
-    m.download.mockImplementation(() => order.push('download'));
-    m.clearPending.mockImplementation(async () => { order.push('clear'); });
-    btn(root, 'Export').click();
-    await vi.waitFor(() => expect(order).toEqual(['download', 'clear']));
+    await vi.waitFor(() => expect(root.textContent).toContain('โหลดใหม่ 3 แถว'));
+    expect(root.textContent).toContain('รอส่งออก: 4 แถว (รายการที่ 1–4)');
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    const got = () => btn(root, 'ได้ไฟล์แล้ว ล้างคิว');
+    expect(got().hidden).toBe(true);
+    btn(root, 'ส่งออกไฟล์').click();
+    await vi.waitFor(() => expect(got().hidden).toBe(false));
+    got().click(); // not confirmed
+    expect(m.removePending).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    m.getPending.mockResolvedValue({ rows: [[], [], [], [], []] }); // rows that came after the file was made stay
+    got().click();
+    await vi.waitFor(() => expect(m.removePending).toHaveBeenCalledWith('AA:BB', [[], [], [], []]));
+    vi.unstubAllGlobals();
     expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_billing_\d{4}-\d\d-\d\d\.json$/);
     expect(m.download.mock.calls[0][1]).not.toContain('secret');
-    expect(root.querySelector('.status')!.textContent).not.toContain('WARNING');
+    expect(root.textContent).not.toContain('คำเตือน');
+  });
+
+  it('a file says which meter was read, also when another one is connected or none by then', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [], unchecked: true });
+    m.getPending.mockResolvedValue(undefined);
+    m.read24hVoltage.mockResolvedValue({ rows: [[rd('clock', 0), rd('voltageL1Avg', 230)]], periodSec: 900, unchecked: false });
+    for (const [button, later] of [['จดบิล (เร็ว)', { name: 'B', mac: 'BB', type: 1 }], ['แรงดัน 24 ชม.', undefined]] as const) {
+      shared.meter = { name: 'M', mac: 'AA:BB', type: 1, descriptor: 'd' } as never;
+      btn(root, button).click();
+      await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+      shared.meter = later as never;
+      m.download.mockClear();
+      btn(root, 'ส่งออกไฟล์').click();
+      await vi.waitFor(() => expect(m.download).toHaveBeenCalled());
+      expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_/);
+      expect(m.download.mock.calls[0][1]).toContain('AA:BB');
+      expect(m.download.mock.calls[0][1]).not.toContain('"BB"');
+    }
+    expect(m.download.mock.calls[0][1]).toContain('"M"');
+  });
+
+  it('a press while the live poll holds the link waits its turn instead of being dropped', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] });
+    m.getPending.mockResolvedValue(undefined);
+    shared.busy = true;
+    btn(root, 'จดบิล (เร็ว)').click();
+    expect(root.querySelector('.status')!.textContent).toContain('รอ');
+    expect(m.readBillingMode).not.toHaveBeenCalled();
+    shared.busy = false;
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledTimes(1));
+  });
+
+  it('a queue with unchecked rows says so on screen and in the file, also after a clean read', async () => {
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, unchecked: false, noScale: ['kwhImport'] });
+    m.getPending.mockResolvedValue({ rows: [[]], from: 1, to: 1, unchecked: true });
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+    const doubt = [...root.querySelectorAll('p')].find((p) => p.textContent!.includes('ยืนยันไม่ได้'))!;
+    expect(doubt.hidden).toBe(false);
+    expect(root.textContent).toContain('อ่านตัวคูณจากมิเตอร์ไม่ได้: หน่วยรับไฟ');
+    btn(root, 'ส่งออกไฟล์').click();
+    await vi.waitFor(() => expect(m.download).toHaveBeenCalled());
+    expect(JSON.parse(m.download.mock.calls[0][1]).meta).toMatchObject({ unchecked: true, noScale: ['kwhImport'] });
+  });
+
+  it('presses of one quick read while it waits or runs make one read', async () => {
+    let end: (v: unknown) => void = () => {};
+    m.readBillingMode.mockReturnValue(new Promise((r) => { end = r; }));
+    m.getPending.mockResolvedValue(undefined);
+    shared.busy = true;
+    for (let i = 0; i < 4; i++) btn(root, 'จดบิล (เร็ว)').click();
+    shared.busy = false;
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledTimes(1));
+    btn(root, 'จดบิล (เร็ว)').click();
+    end({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] });
+    await vi.waitFor(() => expect(shared.busy).toBe(false));
+    await new Promise((r) => setTimeout(r, 250));
+    expect(m.readBillingMode).toHaveBeenCalledTimes(1);
+  });
+
+  const offList = (name: string) => { shared.meter = { name, mac: '', type: 1, descriptor: 'd', password: 'secret' } as never; };
+  const read = { billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false, noScale: [] };
+
+  it('an off-list meter is told apart by the number in its advertised name, also in the file name and on reset', async () => {
+    offList('GK009900000001');
+    m.readBillingMode.mockResolvedValue(read);
+    m.getPending.mockResolvedValue(undefined);
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1));
+    await vi.waitFor(() => expect(btn(root, 'ส่งออกไฟล์').hidden).toBe(false));
+    btn(root, 'ส่งออกไฟล์').click();
+    await vi.waitFor(() => expect(m.download.mock.calls[0]?.[0]).toMatch(/^GK009900000001_billing_/));
+    btn(root, 'อ่านใหม่ทั้งหมด').click();
+    await vi.waitFor(() => expect(m.clearProgress).toHaveBeenCalledWith('GK009900000001'));
+  });
+
+  it.each(['มิเตอร์นอกรายชื่อ', 'METER-1234567'])('does not start or reset for a meter nothing identifies (%s)', async (name) => {
+    offList(name);
+    for (const b of ['จดบิล (เร็ว)', 'อ่านใหม่ทั้งหมด']) {
+      btn(root, b).click();
+      expect(root.querySelector('.status')!.textContent).toMatch(/เก็บครบทุกชุด.*ย้อนหลัง/);
+    }
+    expect(m.readBillingMode).not.toHaveBeenCalled();
+    expect(m.clearProgress).not.toHaveBeenCalled();
+    expect(m.removePending).not.toHaveBeenCalled();
   });
 
   it('จดบิล shows the layout warning when the live layout differs', async () => {
-    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: true });
+    m.readBillingMode.mockResolvedValue({ billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: true, noScale: [] });
     m.getPending.mockResolvedValue(undefined);
     btn(root, 'จดบิล (เร็ว)').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('WARNING: capture layout differs'));
+    await vi.waitFor(() => expect(root.textContent).toContain('คำเตือน: คอลัมน์ในมิเตอร์ไม่ตรง'));
   });
 
   it('แรงดัน 24 ชม. draws rows and exports wide CSV with missing never 0', async () => {
     m.read24hVoltage.mockResolvedValue({ periodSec: 900, rows: [[rd('clock', 1_700_000_000_000), rd('voltageL1', 230)], [rd('clock', null, true), rd('voltageL1', null, true)]] });
     btn(root, 'แรงดัน 24 ชม.').click();
     await vi.waitFor(() => expect(m.drawLoadChart).toHaveBeenCalledTimes(1));
-    btn(root, 'Export').click();
+    btn(root, 'ส่งออกไฟล์').click();
     const csv = m.download.mock.calls[0][1] as string;
     expect(csv).toContain('timestamp_bangkok,voltageL1');
     expect(csv).toContain('+07:00,230');
@@ -62,28 +156,28 @@ describe('fast read modes', () => {
   it('no voltage column shows the error, no chart, link kept', async () => {
     m.read24hVoltage.mockRejectedValue(new Error('no voltage column'));
     btn(root, 'แรงดัน 24 ชม.').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toBe('no voltage column'));
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toBe('มิเตอร์นี้ไม่มีคอลัมน์แรงดัน'));
     expect(m.drawLoadChart).not.toHaveBeenCalled();
     expect(shared.end).not.toHaveBeenCalled();
   });
 
-  it('อ่านใหม่ทั้งหมด clears progress and pending', async () => {
+  it('อ่านใหม่ทั้งหมด forgets the marker and keeps the unexported rows', async () => {
     btn(root, 'อ่านใหม่ทั้งหมด').click();
     await vi.waitFor(() => expect(m.clearProgress).toHaveBeenCalledWith('AA:BB'));
-    expect(m.clearPending).toHaveBeenCalledWith('AA:BB');
+    expect(m.removePending).not.toHaveBeenCalled();
   });
 
   it('อ่านใหม่ทั้งหมด while busy does nothing and says busy', () => {
     shared.busy = true;
     btn(root, 'อ่านใหม่ทั้งหมด').click();
     expect(m.clearProgress).not.toHaveBeenCalled();
-    expect(m.clearPending).not.toHaveBeenCalled();
-    expect(root.querySelector('.status')!.textContent).toContain('Busy');
+    expect(m.removePending).not.toHaveBeenCalled();
+    expect(root.querySelector('.status')!.textContent).toContain('กำลังอ่านอยู่');
   });
 
   it('อ่านใหม่ทั้งหมด reports a storage failure in the status', async () => {
     m.clearProgress.mockRejectedValueOnce(new Error('idb down'));
     btn(root, 'อ่านใหม่ทั้งหมด').click();
-    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('Reset failed (idb down)'));
+    await vi.waitFor(() => expect(root.querySelector('.status')!.textContent).toContain('ล้างไม่สำเร็จ (idb down)'));
   });
 });
