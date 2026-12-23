@@ -14,7 +14,7 @@ const UNITS: Record<number, string> = { 27: 'W', 28: 'VA', 29: 'var', 30: 'Wh', 
 
 export type ProfileColumn = { key: string; obis: string; unit: string; scaler: number };
 export type ProfileData = {
-  kind: ProfileKind; obis: string; error?: string; periodSec: number; entries: number;
+  kind: ProfileKind | 'live'; note?: string; obis: string; error?: string; periodSec: number; entries: number;
   columns: ProfileColumn[]; rows: (number | null)[][]; // rows[i][0] = epoch ms, then one cell per column
 };
 
