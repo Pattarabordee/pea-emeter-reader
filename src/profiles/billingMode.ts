@@ -1,7 +1,7 @@
 import type { DlmsClient } from '../dlms/client';
 import { getEntriesInUse } from '../dlms/profile';
 import { appendPending, content, getProgress, moveEntries, rescalePending, setProgress, type Progress } from '../store/db';
-import { asProfile, scaledColumns, type ProfileData } from './history';
+import { asProfile, scaledColumns, TAIL, type ProfileData } from './history';
 import { readRange } from './read';
 import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Reading } from './templates';
 
@@ -14,14 +14,20 @@ const full = async (client: DlmsClient, obis: string, cols: ColumnSpec[], onUnch
   readRange(client, obis, cols, 1, await getEntriesInUse(client, obis), { onUnchecked });
 
 /** The marked row's entry now, or undefined. A full buffer moves every row down as new ones come in, so when the row
- *  is not where it was, look for its clock below (rows stand in time order) and compare the whole row. */
+ *  is not where it was, look for its clock below (rows stand in time order; where a clock set back breaks that, nothing fits and all is read again).
+ *  A clock can come again, so the rows before it must be the same too. */
 async function findMarker(client: DlmsClient, cols: ColumnSpec[], p: Progress): Promise<{ entry: number; row: Reading[] } | undefined> {
   let whole = false; // each look costs this meter its whole buffer
   const at = async (entry: number) => (await readRange(client, LOAD, cols, entry, entry, { onFallback: () => { whole = true; } }))[0];
   for (let lo = 1, hi = p.lastEntry, entry = hi; lo <= hi; entry = (lo + hi) >> 1) {
     const row = await at(entry), clock = row?.[0].value;
-    if (clock === p.lastClock) return !p.last || content(row) === p.last ? { entry, row } : undefined;
-    if (clock == null || !p.last || whole) return undefined;
+    if (clock === p.lastClock) {
+      const n = p.tail?.length ?? 0;
+      if (n > entry) return undefined; // the meter has dropped some of them
+      const stand = n ? await readRange(client, LOAD, cols, entry - n + 1, entry) : [];
+      return stand.every((r, i) => content(r) === p.tail![i]) ? { entry, row } : undefined;
+    }
+    if (clock == null || !p.tail || whole) return undefined;
     if (clock > p.lastClock) hi = entry - 1; else lo = entry + 1;
   }
   return undefined;
@@ -51,13 +57,13 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
   await rescalePending(mac, cols.filter((c) => c.kind !== 'datetime' && !vl.noScale.includes(c.key)));
   const E = await getEntriesInUse(client, LOAD);
   const p = await getProgress(mac);
-  let from = 1, fullReread = false, nothingNew = false, after: Reading[][] | undefined;
+  let from = 1, before: string[] = [], fullReread = false, nothingNew = false, after: Reading[][] | undefined;
   if (p) {
     const found = p.lastEntry <= E ? await findMarker(client, cols, p) : undefined;
     if (found && found.entry < p.lastEntry) await moveEntries(mac, p, p.lastEntry - found.entry);
     if (!found) fullReread = true;
     else if (E === found.entry) nothingNew = true;
-    else { from = found.entry + 1; after = [found.row]; }
+    else { from = found.entry + 1; after = [found.row]; before = p.tail ?? []; }
   }
   let loadUnchecked = false;
   let saved = 0, newest: Reading[] | undefined;
@@ -69,7 +75,7 @@ export async function readBillingMode(client: DlmsClient, mac: string /* meterKe
     await appendPending(mac, rows.slice(saved), { from: from + saved, to, unchecked: loadUnchecked, again: from === 1 && saved > 0 });
     saved = rows.length; newest = last; savedAt = Date.now();
     // an unreadable clock can't anchor the next delta check, so leave the marker alone and re-read next visit
-    if (last[0].value !== null) await setProgress(mac, { lastEntry: to, lastClock: last[0].value, last: content(last) });
+    if (last[0].value !== null) await setProgress(mac, { lastEntry: to, lastClock: last[0].value, tail: [...before, ...rows.slice(-TAIL).map(content)].slice(-TAIL) });
     onLoad(saved, E - from + 1);
   };
   const loadAdded = nothingNew ? [] : await readRange(client, LOAD, cols, from, E, { after, onUnchecked: () => { loadUnchecked = true; }, onChunk: (_, rows) => {

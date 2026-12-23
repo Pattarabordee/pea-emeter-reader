@@ -260,7 +260,7 @@ describe('readBillingMode', () => {
     const r = await readBillingMode(client, mac, 1);
     expect(r).toMatchObject({ fullReread: false, unchecked: false });
     expect(r.loadAdded).toHaveLength(50);
-    expect(Math.min(...loadGets().map((a) => a.fromEntry))).toBe(50);
+    expect(Math.min(...loadGets().map((a) => a.fromEntry))).toBe(26); // the 25 rows that show the place
     expect(await clocks(mac)).toEqual(range(1, 100));
   });
 
@@ -271,7 +271,7 @@ describe('readBillingMode', () => {
     const r = await readBillingMode(client, mac, 1);
     expect(r.fullReread).toBe(false);
     expect(r.loadAdded.map((x) => x[0].value)).toEqual(range(151, 203));
-    expect(loadGets().filter((a) => a.fromEntry !== a.toEntry).every((a) => a.fromEntry >= 147)).toBe(true);
+    expect(loadGets().filter((a) => a.fromEntry !== a.toEntry).every((a) => a.fromEntry >= 123)).toBe(true);
     expect(await clocks(mac)).toEqual(range(1, 203));
     expect(await db.getProgress(mac)).toMatchObject({ lastEntry: 200, lastClock: clockAt(203) });
   });
@@ -323,10 +323,32 @@ describe('readBillingMode', () => {
     expect((await db.getPending(mac))!.unchecked).toBe(false);
   });
 
+  it.each([1, 2, 4, 7])('a clock set back that repeats the marked row does not hide new rows (%s new)', async (fresh) => {
+    // 100 rows, then the clock goes back an hour: 97..100 come again with the same values, then time goes on
+    const at = (i: number) => clockAt(i <= 100 ? i : i - 4), mac = `M-back-${fresh}`;
+    const ring = (first: number) => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 100 }, (n) => at(first + n - 1)).client;
+    await readBillingMode(ring(1), mac, 1);
+    const r = await readBillingMode(ring(1 + fresh), mac, 1);
+    expect(r.nothingNew).toBe(false);
+    const want = Array.from({ length: 100 }, (_, n) => at(1 + fresh + n));
+    expect((await db.getPending(mac))!.rows.slice(-fresh).map((x) => x[0].value)).toEqual(want.slice(-fresh));
+    expect((await readBillingMode(ring(1 + fresh), mac, 1)).nothingNew).toBe(true);
+  });
+
+  it('knows the place by rows of several short visits', async () => {
+    const mac = 'M-short';
+    await readBillingMode(cutMeter(40, 1).client, mac, 1);
+    for (const n of [41, 43]) expect((await readBillingMode(cutMeter(n, 1).client, mac, 1)).fullReread).toBe(false);
+    expect((await db.getProgress(mac))!.tail).toHaveLength(25);
+    const r = await readBillingMode(cutMeter(43, 6).client, mac, 1);
+    expect([r.fullReread, r.loadAdded.length]).toEqual([false, 5]);
+    expect(await clocks(mac)).toEqual(range(1, 48));
+  });
+
   it('a row with the same clock but other values is not taken for the marked one', async () => {
     const mac = 'M-other-row';
     await readBillingMode(cutMeter(30, 1).client, mac, 1);
-    await db.setProgress(mac, { ...(await db.getProgress(mac))!, last: 'other' });
+    await db.setProgress(mac, { ...(await db.getProgress(mac))!, tail: ['other'] });
     expect((await readBillingMode(cutMeter(30, 1).client, mac, 1)).fullReread).toBe(true);
     expect(await clocks(mac)).toEqual(range(1, 30));
   });

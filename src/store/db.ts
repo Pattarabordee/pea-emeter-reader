@@ -56,8 +56,9 @@ export async function deleteRead(id: number): Promise<void> {
   await (await db()).delete('history', id);
 }
 
-/** `last` = content of the row at lastEntry, to find it again when a full buffer has moved it (absent in older versions). */
-export type Progress = { lastEntry: number; lastClock: number; last?: string };
+/** `tail` = contents of the last rows up to lastEntry, to know the place again when a full buffer has moved it or a clock
+ *  set back has repeated a row (absent in older versions). */
+export type Progress = { lastEntry: number; lastClock: number; tail?: string[] };
 // Rows tagged with their entry index so overlapping appends replace by index.
 // `older` holds unexported rows from before the last read from entry 1: their entry numbers are no longer the buffer's.
 type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][]; unchecked?: boolean };
