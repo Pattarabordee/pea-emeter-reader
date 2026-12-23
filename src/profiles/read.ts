@@ -8,7 +8,8 @@ const OVERLAP = 2; // one row is not enough: equal events may stand next to each
 const MAX_MOVED = 5; // rows a full buffer may drop between two requests; a meter that ignores where to start also ends here
 
 /** Reads entries fromEntry..toEntry (1-based, inclusive). Falls back once to a plain attr-2 GET + client-side slice
- *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves.
+ *  if the meter rejects by-entry access. `onChunk(rowsSoFar)` runs after each chunk — for progress and partial saves;
+ *  the next chunk waits for it, and its failure ends the read.
  *  A full buffer drops its oldest row when a new one comes in, so every entry number moves down by one, also mid-read.
  *  Each request therefore starts at the last rows already read (`after` = those before fromEntry, for the first one);
  *  when others answer there, the numbers have moved and the read follows them. A meter whose answers have no room for
@@ -16,7 +17,7 @@ const MAX_MOVED = 5; // rows a full buffer may drop between two requests; a mete
  *  Rows without a clock can't tell: `onUnchecked` is called for them. */
 export async function readRange(
   client: DlmsClient, obis: string, cols: ColumnSpec[], fromEntry: number, toEntry: number,
-  opts?: { after?: Reading[][]; onUnchecked?: () => void; onFallback?: () => void; onChunk?: (rowsSoFar: number, rows: Reading[][]) => void },
+  opts?: { after?: Reading[][]; onUnchecked?: () => void; onFallback?: () => void; onChunk?: (rowsSoFar: number, rows: Reading[][]) => void | Promise<void> },
 ): Promise<Reading[][]> {
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
@@ -60,7 +61,7 @@ export async function readRange(
       last = [...last, ...page].slice(-OVERLAP);
       moved = 0;
       out.push(...page);
-      opts?.onChunk?.(out.length, out);
+      await opts?.onChunk?.(out.length, out);
     }
     return out;
   } catch (e) {
@@ -72,7 +73,7 @@ export async function readRange(
   if (buf.t !== 'array') throw new Error(`profile: buffer of ${obis} is not an array (got ${buf.t})`);
   if (buf.v.length < toEntry) { // keep what came, but never call it complete
     const rows = decode(buf.v.slice(fromEntry - 1));
-    if (rows.length) opts?.onChunk?.(rows.length, rows);
+    if (rows.length) await opts?.onChunk?.(rows.length, rows);
     throw new Error(`profile: got ${rows.length} of ${toEntry - fromEntry + 1} rows`);
   }
   return decode(buf.v.slice(fromEntry - 1, toEntry));

@@ -48,7 +48,7 @@ describe('readBillingMode', () => {
     expect([r.billing.length, r.pq.length, r.loadAdded.length]).toEqual([3, 2, 5]);
     expect(r.fullReread || r.nothingNew).toBe(false);
     expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[1, 5]]);
-    expect(await db.getProgress(mac)).toEqual({ lastEntry: 5, lastClock: clockAt(5) });
+    expect(await db.getProgress(mac)).toMatchObject({ lastEntry: 5, lastClock: clockAt(5) });
     expect((await db.getPending(mac))?.rows).toHaveLength(5);
     expect(await db.getPending(mac)).toMatchObject({ from: 1, to: 5 });
   });
@@ -70,7 +70,7 @@ describe('readBillingMode', () => {
     expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [5, 8]]);
     expect(calls.filter((c) => c.obis === BILLING && c.attr === 2)).toHaveLength(1);
     expect(calls.filter((c) => c.obis === PQ && c.attr === 2)).toHaveLength(1);
-    expect(await db.getProgress(mac)).toEqual({ lastEntry: 8, lastClock: clockAt(8) });
+    expect(await db.getProgress(mac)).toMatchObject({ lastEntry: 8, lastClock: clockAt(8) });
   });
 
   it('E === lastEntry with matching clock -> nothingNew, no load data GET beyond the clock check', async () => {
@@ -91,7 +91,7 @@ describe('readBillingMode', () => {
     expect(r.fullReread).toBe(true);
     expect(r.loadAdded).toHaveLength(6);
     expect(loadGets().map((a) => [a.fromEntry, a.toEntry])).toEqual([[5, 5], [1, 6]]);
-    expect(await db.getProgress(mac)).toEqual({ lastEntry: 6, lastClock: clockAt(6) });
+    expect(await db.getProgress(mac)).toMatchObject({ lastEntry: 6, lastClock: clockAt(6) });
   });
 
   it('E < lastEntry -> full re-read without reading a nonexistent entry', async () => {
@@ -244,6 +244,54 @@ describe('readBillingMode', () => {
     expect(await clocks(mac)).toEqual([clockAt(2)]);
     await db.removePending(mac, (await db.getPending(mac))!.rows);
     expect(await db.getPending(mac)).toBeUndefined();
+  });
+
+  /** A load buffer of rows first..first+n-1 whose link is lost once a read reaches past row `cut`. */
+  const cutMeter = (n: number, first: number, cut = Infinity) =>
+    fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: n }, (i) => { if (first + i - 1 > cut) throw new Error('link lost'); return clockAt(first + i - 1); });
+  const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => clockAt(a + i));
+
+  it('goes on with the load rows where the link was lost', async () => {
+    const mac = 'M-cut', said: number[][] = [];
+    await expect(readBillingMode(cutMeter(100, 1, 60).client, mac, 1, undefined, (...x) => said.push(x))).rejects.toThrow('link lost');
+    expect(said).toEqual([[25, 100], [50, 100]]);
+    expect(await clocks(mac)).toEqual(range(1, 50));
+    const { client, loadGets } = cutMeter(100, 1);
+    const r = await readBillingMode(client, mac, 1);
+    expect(r).toMatchObject({ fullReread: false, unchecked: false });
+    expect(r.loadAdded).toHaveLength(50);
+    expect(Math.min(...loadGets().map((a) => a.fromEntry))).toBe(50);
+    expect(await clocks(mac)).toEqual(range(1, 100));
+  });
+
+  it('finds the place again when a full buffer moved on meanwhile, and keeps the queued rows it dropped', async () => {
+    const mac = 'M-cut-ring';
+    await expect(readBillingMode(cutMeter(200, 1, 160).client, mac, 1)).rejects.toThrow('link lost');
+    const { client, loadGets } = cutMeter(200, 4); // rows 1..3 are gone, 201..203 are new
+    const r = await readBillingMode(client, mac, 1);
+    expect(r.fullReread).toBe(false);
+    expect(r.loadAdded.map((x) => x[0].value)).toEqual(range(151, 203));
+    expect(loadGets().filter((a) => a.fromEntry !== a.toEntry).every((a) => a.fromEntry >= 147)).toBe(true);
+    expect(await clocks(mac)).toEqual(range(1, 203));
+    expect(await db.getProgress(mac)).toMatchObject({ lastEntry: 200, lastClock: clockAt(203) });
+  });
+
+  it('a full re-read cut off and continued holds every row once', async () => {
+    const mac = 'M-cut-full';
+    await db.appendPending(mac, range(1, 90).map((c) => saved(c)), { from: 1, to: 90 });
+    await db.setProgress(mac, { lastEntry: 101, lastClock: 12345 });
+    await expect(readBillingMode(cutMeter(100, 11, 70).client, mac, 1)).rejects.toThrow('link lost');
+    expect([...(await clocks(mac))].sort()).toEqual(range(1, 90).sort());
+    expect((await readBillingMode(cutMeter(100, 11).client, mac, 1)).fullReread).toBe(false);
+    expect(await clocks(mac)).toEqual(range(1, 110));
+  });
+
+  it('a row with the same clock but other values is not taken for the marked one', async () => {
+    const mac = 'M-other-row';
+    await readBillingMode(cutMeter(30, 1).client, mac, 1);
+    await db.setProgress(mac, { ...(await db.getProgress(mac))!, last: 'other' });
+    expect((await readBillingMode(cutMeter(30, 1).client, mac, 1)).fullReread).toBe(true);
+    expect(await clocks(mac)).toEqual(range(1, 30));
   });
 
   it('does not advance progress when appendPending rejects', async () => {

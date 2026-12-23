@@ -172,8 +172,10 @@ export function mountProfiles(root: HTMLElement): void {
     if (!key) { status.textContent = NO_KEY; return; } // another meter was connected while this waited its turn
     status.textContent = 'กำลังอ่าน…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true;
     const kept = keeper(src);
-    modeOut.replaceChildren(kept.line); // on screen from the start: if the load read fails, it says what is safe
-    const r = await withTimeout(readBillingMode(c, key, m.type, (p) => kept.keep(p.kind === 'billing' ? 'บิล' : 'PQ', p)), 'billing mode', MODE_TIMEOUT_MS);
+    const load = h('p');
+    modeOut.replaceChildren(kept.line, load); // on screen from the start: if the load read fails, it says what is safe
+    const r = await withTimeout(readBillingMode(c, key, m.type, (p) => kept.keep(p.kind === 'billing' ? 'บิล' : 'PQ', p),
+      (n, total) => { load.textContent = `กราฟโหลด: เก็บแล้ว ${n}/${total} แถว ถ้าอ่านไม่จบ กด "จดบิล (เร็ว)" อีกครั้งเพื่ออ่านต่อ`; }), 'billing mode', MODE_TIMEOUT_MS);
     const left = h('p'), doubt = h('p', UNCHECKED);
     const showQueue = async () => {
       const pend = await getPending(key);

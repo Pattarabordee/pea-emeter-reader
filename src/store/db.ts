@@ -56,7 +56,8 @@ export async function deleteRead(id: number): Promise<void> {
   await (await db()).delete('history', id);
 }
 
-export type Progress = { lastEntry: number; lastClock: number };
+/** `last` = content of the row at lastEntry, to find it again when a full buffer has moved it (absent in older versions). */
+export type Progress = { lastEntry: number; lastClock: number; last?: string };
 // Rows tagged with their entry index so overlapping appends replace by index.
 // `older` holds unexported rows from before the last read from entry 1: their entry numbers are no longer the buffer's.
 type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][]; unchecked?: boolean };
@@ -65,7 +66,7 @@ const doubtful = (q: PendingRec) => !!q.unchecked || !q.older; // versions witho
 const byEntry = (e: PendingRec['entries']) => [...e].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 /** A queued row without the units that older versions guessed. */
 const honest = (row: Reading[]) => row.map((r) => (isGuess(r.unit) ? { ...r, unit: '' } : r));
-const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.raw]));
+export const content = (row: Reading[]) => JSON.stringify(row.map((r) => [r.key, r.raw]));
 
 export async function getProgress(mac: string): Promise<Progress | undefined> {
   return (await db()).get('loadProgress', mac);
@@ -83,6 +84,10 @@ export async function appendPending(mac: string, rows: Reading[][], meta: { from
   const tx = (await db()).transaction('pending', 'readwrite');
   const cur: PendingRec | undefined = await tx.store.get(mac);
   let older = cur?.older ?? [], entries = cur?.entries ?? [];
+  if (meta.from > 1 && older.length) { // a later part of a read from the start: the same row, known by its clock, is held once
+    const held = new Set(rows.filter((r) => r[0]?.raw != null).map(content));
+    older = older.filter((r) => !held.has(content(r)));
+  }
   if (meta.from === 1) {
     // Read from the start: it replaces the queue, except rows the meter no longer holds.
     const held = new Set(rows.map(content));
@@ -94,6 +99,18 @@ export async function appendPending(mac: string, rows: Reading[][], meta: { from
   const byIdx = new Map(entries);
   rows.forEach((row, i) => byIdx.set(meta.from + i, row));
   await Promise.all([tx.store.put({ entries: [...byIdx], older, unchecked }, mac), tx.done]);
+}
+
+/** A full buffer has dropped its `by` oldest rows: the marker and the queued rows get the numbers they have now. */
+export async function moveEntries(mac: string, p: Progress, by: number): Promise<void> {
+  const tx = (await db()).transaction(['pending', 'loadProgress'], 'readwrite');
+  const cur: PendingRec | undefined = await tx.objectStore('pending').get(mac);
+  if (cur) {
+    const moved = cur.entries.map(([n, r]): [number, Reading[]] => [n - by, r]);
+    void tx.objectStore('pending').put({ ...cur, unchecked: doubtful(cur), older: [...(cur.older ?? []), ...byEntry(moved.filter(([n]) => n < 1))], entries: moved.filter(([n]) => n >= 1) }, mac);
+  }
+  void tx.objectStore('loadProgress').put({ ...p, lastEntry: p.lastEntry - by }, mac);
+  await tx.done;
 }
 
 /** `from`/`to` are the entry numbers of the last read; older rows come first and have none. */
