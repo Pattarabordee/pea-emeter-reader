@@ -1,4 +1,5 @@
-import { loadRowsPerDay, readProfile, type ProfileData } from '../profiles/history';
+import { loadRowsPerDay, PROFILES, readProfile, type ProfileData } from '../profiles/history';
+import { getObjectList, judgeLeak, LEAK_STATES, readSnapshot, type LeakState } from '../profiles/inspect';
 import { EVENT_CODE, isEventCodeObis, OVER_V, UNDER_V } from '../profiles/events';
 import { profileCsv, sapText } from '../export/profileFiles';
 import { bangkokIso } from '../export/format';
@@ -7,9 +8,12 @@ import { deleteRead, listReads, saveRead, type SavedRead } from '../store/db';
 import { drawProfileChart } from './chart';
 import { shared } from './live';
 
-const STALL_MS = 60_000; // no new rows for this long = the meter stopped answering
+const STALL_MS = 90_000; // no new rows for this long = the meter stopped answering
 const EVENTS_PER_DAY = 60; // generous; the newest N entries are read, so a quiet meter just returns fewer
 const MAX_EVENTS = 2000;
+const MAX_TABLE = 500; // rows drawn on screen; the CSV always has every row
+const LEAK_SAMPLES = 3;
+const UNFINISHED = 'ยังอ่านไม่จบ'; // replaced when the read ends; stays if the page is closed mid-read
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -18,27 +22,37 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElemen
 };
 const btn = (text: string, onclick: () => void) => Object.assign(h('button', text), { onclick });
 const time = (ms: number | null | undefined) => (ms == null ? '—' : bangkokIso(ms).slice(0, 16).replace('T', ' '));
-const kindName = (p: ProfileData) => (p.kind === 'event' ? 'log เหตุการณ์' : 'Load profile');
+const KIND: Record<ProfileData['kind'], string> = { event: 'log เหตุการณ์', load: 'Load profile', billing: 'Billing', live: 'ค่าสด', log: 'log' };
+const kindName = (p: ProfileData) => `${KIND[p.kind]}${p.kind === 'log' ? ` ${p.obis}` : ''}${p.note ? ` (${p.note})` : ''}`;
 
 /** Glue (Web Bluetooth link from the Live screen + IndexedDB): event log, voltage history, SAP file. GETs only.
  *  Every read is saved in this browser as soon as it ends (also a partial one), so nothing read in the field is lost. */
 export function mountHistory(root: HTMLElement): void {
   const days = h('select');
   for (const d of [1, 3, 7, 15, 30]) days.append(Object.assign(h('option', `${d} วัน`), { value: String(d) }));
+  days.append(Object.assign(h('option', 'ทั้งหมด'), { value: '0' }));
   days.value = '7';
   const evBtn = btn('log แรงดันตก', () => void run('event'));
   const loadBtn = btn('กราฟแรงดัน + ไฟล์ SAP', () => void run('load'));
+  const allBtn = btn('เก็บครบทุกชุด', () => void run('all'));
+  const stateSel = h('select');
+  for (const [k, t] of Object.entries(LEAK_STATES)) stateSel.append(Object.assign(h('option', t), { value: k }));
+  const leakBtn = btn('วัดไฟรั่ว', () => void run('leak'));
+  const buttons = [evBtn, loadBtn, allBtn, leakBtn];
+  const leakRow = h('div'); leakRow.className = 'row';
+  leakRow.append(h('span', 'สภาพตอนวัด'), stateSel, leakBtn);
   const status = h('p'); status.className = 'status';
   const view = h('div');
   const list = h('div');
   const pick = h('div'); pick.className = 'row';
-  pick.append(h('span', 'ย้อนหลัง'), days, evBtn, loadBtn);
-  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน แล้วเลือกจำนวนวัน'), pick, status, view,
+  pick.append(h('span', 'ย้อนหลัง'), days, evBtn, loadBtn, allBtn);
+  root.append(h('h2', 'ย้อนหลัง'), h('p', 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน แล้วเลือกจำนวนวัน ปุ่ม "เก็บครบทุกชุด" อ่านย้อนหลังทั้งหมดที่มิเตอร์เก็บไว้ อาจใช้เวลานาน'), pick,
+    h('h3', 'ตรวจไฟรั่ว'), h('p', 'วัดให้ครบทั้ง 3 สภาพ โดยให้เจ้าของบ้านเป็นผู้ปลดโหลดและเมนเบรกเกอร์'), leakRow, status, view,
     h('h3', 'ข้อมูลที่บันทึกไว้ในเครื่องนี้'), list);
 
   const show = (r: SavedRead) => {
     const p = r.profile;
-    const base = `${p.kind}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`;
+    const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`;
     const actions = h('div'); actions.className = 'row';
     actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
     if (p.kind === 'load') actions.append(btn('ดาวน์โหลดไฟล์ SAP', () => {
@@ -51,7 +65,7 @@ export function mountHistory(root: HTMLElement): void {
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
     if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว`));
     parts.push(actions);
-    view.replaceChildren(...parts, ...(p.kind === 'event' ? eventView(p) : loadView(p)));
+    view.replaceChildren(...parts, ...(p.kind === 'load' ? loadView(p) : eventView(p)));
   };
 
   const refreshList = async () => {
@@ -65,53 +79,103 @@ export function mountHistory(root: HTMLElement): void {
     }) : [h('p', 'ยังไม่มี')]));
   };
 
-  const keep = async (p: ProfileData, mac: string, name: string) => {
-    if (!p.rows.length) return;
-    const rec: SavedRead = { at: Date.now(), mac, name, profile: structuredClone(p) }; // clone: a timed-out read may still be filling `p`
-    rec.id = await saveRead(rec);
-    show(rec);
-    await refreshList();
-  };
-
-  const run = async (kind: 'event' | 'load') => {
+  const run = async (what: 'event' | 'load' | 'all' | 'leak') => {
+    const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
+    for (const b of buttons) b.disabled = true;
+    // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
+    for (let i = 0; shared.busy && i < 300; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
     const c = shared.client, m = shared.meter;
-    if (!c || !m) { status.textContent = 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน'; return; }
-    if (shared.busy) { status.textContent = 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่'; return; }
-    shared.busy = true; evBtn.disabled = loadBtn.disabled = true;
-    const n = Number(days.value), t0 = Date.now(), unit = kind === 'event' ? 'เหตุการณ์' : 'แถว';
-    let partial: ProfileData | undefined, last = Date.now(), stall: ReturnType<typeof setInterval> | undefined;
+    if (!c || !m || shared.busy) {
+      status.textContent = shared.busy ? 'กำลังอ่านอยู่ รอสักครู่แล้วกดใหม่' : 'เชื่อมต่อมิเตอร์ที่หน้า Live ก่อน';
+      for (const b of buttons) b.disabled = false;
+      return;
+    }
+    shared.busy = true;
+    let last = Date.now(), stall: ReturnType<typeof setInterval> | undefined, stopped = false;
+    let rec: SavedRead | undefined, saving: Promise<void> = Promise.resolve(), kept = 0;
+    // Saved after every chunk under one id, so a closed page or a dead phone loses at most the last chunk.
+    const save = (p: ProfileData, error?: string): Promise<void> => {
+      if (!p.rows.length) return Promise.resolve();
+      if (!rec) { rec = { at: Date.now(), mac: m.mac, name: m.name, profile: p }; }
+      const r = rec, profile = structuredClone({ ...p, error });
+      saving = saving.catch(() => {}).then(async () => { r.profile = profile; const fresh = r.id == null; r.id = await saveRead(r); if (fresh) kept++; });
+      return saving;
+    };
+    const finish = async (p: ProfileData) => {
+      if (stopped) return;
+      await save(p, p.error);
+      if (rec) show(rec);
+      rec = undefined;
+      await refreshList();
+    };
+    const profile = async (kind: 'event' | 'load' | 'billing' | 'log', max: number | null, obis = '') => {
+      if (stopped) throw new Error('stopped'); // the watchdog gave up on this run: don't start another set
+      const name = kind === 'log' ? `log ${obis}` : KIND[kind], start = Date.now();
+      last = start;
+      status.textContent = `กำลังเตรียมอ่าน ${name}…`;
+      const p = await readProfile(c, kind, m.type, max, obis, (got, total, part) => {
+        if (stopped) return;
+        last = Date.now();
+        const left = Math.round(((last - start) / got) * (total - got) / 60000);
+        status.textContent = `${name}: อ่านแล้ว ${got}/${total} แถว${left ? ` เหลือประมาณ ${left} นาที` : ''}`;
+        save(part, UNFINISHED).catch((e) => { status.textContent = `บันทึกลงเครื่องไม่ได้ (${(e as Error).message})`; });
+      });
+      if (stopped) return p;
+      await finish(p);
+      if (p.error && !(what === 'all' && /data-access-result|^profile: /.test(p.error))) throw new Error(p.error); // a set the meter refuses, or lays out oddly, doesn't stop the others
+      return p;
+    };
+    const lock = await navigator.wakeLock?.request('screen').catch(() => undefined); // a long read dies when the phone sleeps
     try {
       status.textContent = 'กำลังเตรียมอ่าน…';
       const watchdog = new Promise<never>((_, rej) => {
         stall = setInterval(() => { if (Date.now() - last > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
       });
-      const work = (async () => {
-        const max = kind === 'event' ? Math.min(MAX_EVENTS, n * EVENTS_PER_DAY) : n * (await loadRowsPerDay(c));
-        last = Date.now();
-        return readProfile(c, kind, m.type, max, '', (got, total, p) => {
-          partial = p; last = Date.now();
-          status.textContent = `อ่านแล้ว ${got}/${total} ${unit} (${Math.round((Date.now() - t0) / 1000)} วินาที)`;
-        });
+      const work = (async (): Promise<string> => {
+        const live = async (samples: number, note?: string) => {
+          const p = await readSnapshot(c, m.type, samples, note, (k) => { if (!stopped) { last = Date.now(); status.textContent = `วัดค่าสด ${k}/${samples}`; } });
+          await finish(p);
+          return p;
+        };
+        if (what === 'leak') {
+          const r = judgeLeak(state, await live(LEAK_SAMPLES, `ตรวจไฟรั่ว: ${LEAK_STATES[state]}`), m.type);
+          return `${{ ok: '✅ ไม่พบสัญญาณ', suspect: '⚠️ น่าสงสัย', unknown: '❔ สรุปไม่ได้' }[r.level]} (${LEAK_STATES[state]}): ${r.text}`;
+        }
+        const refused: string[] = [];
+        const add = async (...a: Parameters<typeof profile>) => { const p = await profile(...a); if (p.error) refused.push(kindName(p)); };
+        if (what === 'all') { await live(1); await add('billing', null); }
+        if (what !== 'load') await add('event', what === 'all' || !n ? null : Math.min(MAX_EVENTS, n * EVENTS_PER_DAY));
+        if (what !== 'event') await add('load', what === 'all' || !n ? null : n * (await loadRowsPerDay(c)));
+        if (what === 'all' && !stopped) { // last: some meters stop answering on the object list, and by now the rest is saved
+          last = Date.now();
+          status.textContent = 'กำลังค้นหา log อื่นในมิเตอร์…';
+          const known = new Set<string>(Object.values(PROFILES).map((p) => p.obis));
+          const objects = await getObjectList(c).catch((e) => { if (!/data-access-result/.test((e as Error).message)) throw e; refused.push('รายการ log อื่น'); return []; });
+          for (const o of objects) if (o.classId === 7 && !known.has(o.obis)) await add('log', null, o.obis);
+        }
+        const secs = Math.round((Date.now() - t0) / 1000);
+        return (kept ? `เสร็จ บันทึกแล้ว ${kept} ชุด ใน ${secs} วินาที` : 'ไม่มีข้อมูลในช่วงนี้') + (refused.length ? ` · อ่านไม่ได้: ${refused.join(', ')}` : '');
       })();
-      const p = await Promise.race([work, watchdog]);
-      await keep(p, m.mac, m.name);
-      if (p.error) throw new Error(p.error);
-      status.textContent = p.rows.length ? `เสร็จ ${p.rows.length} ${unit} ใน ${Math.round((Date.now() - t0) / 1000)} วินาที บันทึกแล้ว` : 'ไม่มีข้อมูลในช่วงนี้';
+      status.textContent = await Promise.race([work, watchdog]);
     } catch (e) {
-      // The link may now be out of step (a late reply would match the next GET), so drop it, after keeping what was read.
-      if (partial && !partial.error) await keep({ ...partial, error: (e as Error).message }, m.mac, m.name).catch(() => {});
-      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${partial?.rows.length ? ' — ส่วนที่อ่านได้บันทึกไว้แล้ว' : ''}`;
+      // The link may now be out of step (a late reply would match the next GET), so drop it. Rows read so far are already saved.
+      stopped = true;
+      await saving.catch(() => {});
+      await refreshList().catch(() => {});
+      const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept} ชุด` : ''}`;
       try { await shared.end?.(msg); } finally { status.textContent = msg; }
     } finally {
       clearInterval(stall);
-      shared.busy = false; evBtn.disabled = loadBtn.disabled = false;
+      void lock?.release().catch(() => {});
+      shared.busy = false;
+      for (const b of buttons) b.disabled = false;
     }
   };
 
   refreshList().catch((e) => { list.textContent = `เปิดข้อมูลที่บันทึกไว้ไม่ได้ (${(e as Error).message})`; });
 }
 
-/** Events newest first, with the PEA meaning of each code and the voltages captured with it. */
+/** Rows newest first; an event log also gets the PEA meaning of each code and its under/over-voltage counts. */
 function eventView(p: ProfileData): HTMLElement[] {
   const ci = p.columns.findIndex((c) => isEventCodeObis(c.obis));
   const code = (r: (number | null)[]) => (ci < 0 ? null : r[ci + 1]);
@@ -120,33 +184,38 @@ function eventView(p: ProfileData): HTMLElement[] {
   const others = p.columns.flatMap((c, i) => (i === ci ? [] : [{ c, i }]));
   const table = h('table');
   const head = table.insertRow();
-  for (const t of ['เวลา', 'เหตุการณ์', ...others.map(({ c }) => `${c.key}${c.unit ? ` (${c.unit})` : ''}`)]) head.append(h('th', t));
-  for (const r of [...p.rows].reverse()) {
+  for (const t of ['เวลา', ...(ci < 0 ? [] : ['เหตุการณ์']), ...others.map(({ c }) => `${c.key}${c.unit ? ` (${c.unit})` : ''}`)]) head.append(h('th', t));
+  for (const r of p.rows.slice(-MAX_TABLE).reverse()) {
     const tr = table.insertRow();
     const k = code(r);
     if (UNDER_V.has(k ?? -1) || OVER_V.has(k ?? -1)) tr.className = 'warn';
-    for (const t of [time(r[0]), k == null ? '—' : `${k} ${EVENT_CODE[k] ?? ''}`, ...others.map(({ i }) => (r[i + 1] == null ? '—' : String(r[i + 1])))]) tr.insertCell().textContent = t;
+    for (const t of [time(r[0]), ...(ci < 0 ? [] : [k == null ? '—' : `${k} ${EVENT_CODE[k] ?? ''}`]), ...others.map(({ i }) => (r[i + 1] == null ? '—' : String(r[i + 1])))]) tr.insertCell().textContent = t;
   }
   const wrap = h('div'); wrap.className = 'scroll'; wrap.append(table);
-  return [h('p', `แรงดันตก ${under} ครั้ง · แรงดันเกิน ${over} ครั้ง (จาก ${p.rows.length} เหตุการณ์)`), wrap];
+  const more = p.rows.length > MAX_TABLE ? [h('p', `แสดง ${MAX_TABLE} แถวล่าสุดจาก ${p.rows.length} แถว ดูทั้งหมดได้ใน CSV`)] : [];
+  if (ci < 0) return [...more, wrap];
+  return [h('p', `แรงดันตก ${under} ครั้ง · แรงดันเกิน ${over} ครั้ง (จาก ${p.rows.length} เหตุการณ์)`), ...more, wrap];
 }
 
-/** Voltage chart plus the lowest and highest value of each voltage column, with when it happened. */
+/** Per unit in the load profile (voltage, power, current): the lowest and highest value of each column, with when, and a chart. */
 function loadView(p: ProfileData): HTMLElement[] {
-  const volts = p.columns.flatMap((c, i) => (c.unit === 'V' ? [{ c, i }] : []));
-  if (!volts.length) return [h('p', 'ข้อมูลนี้ไม่มีคอลัมน์แรงดัน')];
-  const lines = volts.map(({ c, i }) => {
-    let lo: (number | null)[] | undefined, hi: (number | null)[] | undefined;
-    for (const r of p.rows) {
-      const v = r[i + 1];
-      if (v == null) continue;
-      if (!lo || v < (lo[i + 1] as number)) lo = r;
-      if (!hi || v > (hi[i + 1] as number)) hi = r;
-    }
-    return lo && hi ? h('p', `${c.key}: ต่ำสุด ${lo[i + 1]} V (${time(lo[0])}) · สูงสุด ${hi[i + 1]} V (${time(hi[0])})`) : h('p', `${c.key}: ไม่มีค่า`);
+  const parts = [['V'], ['W', 'kW'], ['A']].flatMap((units) => {
+    const cols = p.columns.flatMap((c, i) => (units.includes(c.unit) ? [{ c, i }] : []));
+    if (!cols.length) return [];
+    const lines = cols.map(({ c, i }) => {
+      let lo: (number | null)[] | undefined, hi: (number | null)[] | undefined;
+      for (const r of p.rows) {
+        const v = r[i + 1];
+        if (v == null) continue;
+        if (!lo || v < (lo[i + 1] as number)) lo = r;
+        if (!hi || v > (hi[i + 1] as number)) hi = r;
+      }
+      return lo && hi ? h('p', `${c.key}: ต่ำสุด ${lo[i + 1]} ${c.unit} (${time(lo[0])}) · สูงสุด ${hi[i + 1]} ${c.unit} (${time(hi[0])})`) : h('p', `${c.key}: ไม่มีค่า`);
+    });
+    const box = h('div'); box.className = 'chartbox';
+    const canvas = h('canvas'); box.append(canvas);
+    queueMicrotask(() => drawProfileChart(canvas, p, (c) => units.includes(c.unit), cols[0].c.unit));
+    return [...lines, box];
   });
-  const box = h('div'); box.className = 'chartbox';
-  const canvas = h('canvas'); box.append(canvas);
-  queueMicrotask(() => drawProfileChart(canvas, p, (c) => c.unit === 'V', 'V'));
-  return [...lines, box];
+  return parts.length ? parts : [h('p', 'ข้อมูลนี้ไม่มีคอลัมน์แรงดัน กำลังไฟ หรือกระแส')];
 }
