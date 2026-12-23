@@ -2,10 +2,10 @@ import { getCaptureObjects, getEntriesInUse, readRowsByEntry } from '../dlms/pro
 import { decodeRow } from '../profiles/decode';
 import { billingTemplate, eventTemplate, loadTemplate, verifyCapture, type ColumnSpec, type Reading } from '../profiles/templates';
 import { download, toCsv, toJson } from '../export/export';
-import { bangkokIso, exportName } from '../export/format';
+import { bangkokIso, exportName, meterKey } from '../export/format';
 import { readBillingMode } from '../profiles/billingMode';
 import { read24hVoltage } from '../profiles/voltage24h';
-import { clearPending, clearProgress, getPending } from '../store/db';
+import { clearPending, clearProgress, getPending, removePending } from '../store/db';
 import { drawLoadChart } from './chart';
 import { READ_TIMEOUT_MS, renderReadings, shared, withTimeout } from './live';
 
@@ -42,6 +42,7 @@ export function voltageCsv(rows: Reading[][], meta: Record<string, unknown>): st
 }
 
 const LAYOUT_WARN = " — WARNING: capture layout differs from template; using the meter's live layout";
+const NO_KEY = 'มิเตอร์นี้ไม่มีเลขให้แยกจากตัวอื่น ใช้ปุ่ม "เก็บครบทุกชุด" ที่หน้า ย้อนหลัง แทน';
 const MODE_TIMEOUT_MS = READ_TIMEOUT_MS * 10; // a whole mode read is hundreds of sequential GETs, not one batch
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElementTagNameMap[K] => {
@@ -67,7 +68,8 @@ export function mountProfiles(root: HTMLElement): void {
   const modeOut = h('div');
   const modeCanvas = h('canvas'); modeCanvas.hidden = true;
   const modeExp = h('button', 'Export'); modeExp.hidden = true;
-  root.append(h('h2', 'Fast read'), modes, modeOut, modeCanvas, modeExp, h('h2', 'Stored data'), tabs, status, nav, out, canvas, exp);
+  const got = h('button', 'ได้ไฟล์แล้ว ล้างคิว'); got.hidden = true;
+  root.append(h('h2', 'Fast read'), modes, modeOut, modeCanvas, modeExp, got, h('h2', 'Stored data'), tabs, status, nav, out, canvas, exp);
 
   let tab: (typeof TABS)[number] | undefined;
   let cols: ColumnSpec[] = [];
@@ -113,28 +115,39 @@ export function mountProfiles(root: HTMLElement): void {
   // Fast read modes: same guarded() busy/timeout/teardown path as the tabs.
   let exportFn: (() => Promise<void>) | undefined;
   const metaOf = () => ({ name: shared.meter?.name ?? '', mac: shared.meter?.mac ?? '', descriptor: shared.meter?.descriptor ?? '' });
-  const billingMode = () => guarded(async () => {
-    const c = shared.client!, m = shared.meter!;
-    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true;
-    const r = await withTimeout(readBillingMode(c, m.mac, m.type), 'billing mode', MODE_TIMEOUT_MS);
-    const pend = await getPending(m.mac);
+  const keyOf = () => shared.meter && meterKey(shared.meter.mac, shared.meter.name);
+  const billingMode = async () => {
+    if (shared.meter && !keyOf()) { status.textContent = NO_KEY; return; }
+    await guarded(readBilling);
+  };
+  const readBilling = async () => {
+    const c = shared.client!, m = shared.meter!, key = keyOf()!;
+    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true;
+    const r = await withTimeout(readBillingMode(c, key, m.type), 'billing mode', MODE_TIMEOUT_MS);
+    const pend = await getPending(key);
     modeOut.replaceChildren(
       h('p', `Billing ${r.billing.length} · PQ ${r.pq.length} · Load added ${r.loadAdded.length}${r.fullReread ? ' (full re-read)' : r.nothingNew ? ' (nothing new)' : ''}`),
-      h('p', `Pending backlog: ${pend ? `${pend.rows.length} rows (entries ${pend.from}–${pend.to})` : 'none'}`),
+      h('p', `Pending backlog: ${pend ? `${pend.rows.length} rows${pend.from ? ` (entries ${pend.from}–${pend.to})` : ''}` : 'none'}`),
     );
     exportFn = async () => {
-      const p = await getPending(m.mac);
-      download(exportName(m.mac, 'billing') + '.json', toJson({ meta: metaOf(), billing: r.billing, pq: r.pq, loadPending: p?.rows ?? [] }), 'application/json');
-      await clearPending(m.mac); // only after the file was handed off
-      modeOut.append(h('p', 'Exported; pending backlog cleared'));
+      const rows = (await getPending(key))?.rows ?? [];
+      download(exportName(key, 'billing') + '.json', toJson({ meta: metaOf(), billing: r.billing, pq: r.pq, loadPending: rows }), 'application/json');
+      // a click on a download link says nothing about the file being saved: the queue waits for the user's word
+      got.hidden = rows.length === 0;
+      got.onclick = () => {
+        if (!confirm(`ล้าง ${rows.length} แถวที่อยู่ในไฟล์ออกจากคิว? ตรวจก่อนว่าไฟล์อยู่ในเครื่องแล้ว`)) return;
+        void removePending(key, rows)
+          .then(() => { got.hidden = true; status.textContent = `ล้างคิวแล้ว ${rows.length} แถว`; })
+          .catch((e) => { status.textContent = `ล้างคิวไม่ได้ (${(e as Error).message})`; });
+      };
     };
     modeExp.hidden = false;
     status.textContent = 'Billing read done';
     if (r.layoutWarning) status.textContent += LAYOUT_WARN;
-  });
+  };
   const voltageMode = () => guarded(async () => {
     const c = shared.client!, m = shared.meter!;
-    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true; modeOut.replaceChildren();
+    status.textContent = 'Reading…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true; modeOut.replaceChildren();
     let v: Awaited<ReturnType<typeof read24hVoltage>>;
     try { v = await withTimeout(read24hVoltage(c, m.type), '24h voltage', MODE_TIMEOUT_MS); } catch (e) {
       if ((e as Error).message === 'no voltage column') { status.textContent = 'no voltage column'; return; } // clean refusal; link still in sync
@@ -143,16 +156,17 @@ export function mountProfiles(root: HTMLElement): void {
     modeOut.replaceChildren(h('p', `${v.rows.length} rows, period ${v.periodSec}s`));
     modeCanvas.hidden = v.rows.length === 0;
     if (!modeCanvas.hidden) drawLoadChart(modeCanvas, v.rows);
-    exportFn = async () => download(exportName(m.mac, 'voltage24h') + '.csv', voltageCsv(v.rows, { ...metaOf(), periodSec: v.periodSec }), 'text/csv;charset=utf-8');
+    exportFn = async () => download(exportName(keyOf() ?? 'offlist', 'voltage24h') + '.csv', voltageCsv(v.rows, { ...metaOf(), periodSec: v.periodSec }), 'text/csv;charset=utf-8');
     modeExp.hidden = v.rows.length === 0;
     status.textContent = 'Voltage read done';
   });
   const reset = h('button', 'อ่านใหม่ทั้งหมด');
   reset.onclick = () => {
-    const mac = shared.meter?.mac;
-    if (!mac) { status.textContent = 'Connect on the Live screen first'; return; }
+    if (!shared.meter) { status.textContent = 'Connect on the Live screen first'; return; }
+    const key = keyOf();
+    if (!key) { status.textContent = NO_KEY; return; }
     if (shared.busy) { status.textContent = 'Busy… wait for the current read to finish'; return; } // in-flight read may setProgress/appendPending after our clear
-    void Promise.all([clearProgress(mac), clearPending(mac)])
+    void Promise.all([clearProgress(key), clearPending(key)])
       .then(() => { status.textContent = 'Progress cleared; next จดบิล read will be full'; })
       .catch((e) => { status.textContent = `Reset failed (${(e as Error).message})`; });
   };

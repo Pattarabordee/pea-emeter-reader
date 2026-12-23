@@ -53,7 +53,11 @@ export async function deleteRead(id: number): Promise<void> {
 
 export type Progress = { lastEntry: number; lastClock: number };
 // Rows tagged with their entry index so overlapping appends replace by index.
-type PendingRec = { entries: [number, Reading[]][] };
+// `older` holds unexported rows from before the last read from entry 1: their entry numbers are no longer the buffer's.
+type PendingRec = { entries: [number, Reading[]][]; older?: Reading[][] };
+
+const byEntry = (e: PendingRec['entries']) => [...e].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+const clockOf = (row: Reading[]) => row[0]?.value ?? null;
 
 export async function getProgress(mac: string): Promise<Progress | undefined> {
   return (await db()).get('loadProgress', mac);
@@ -70,16 +74,35 @@ export async function clearProgress(mac: string): Promise<void> {
 export async function appendPending(mac: string, rows: Reading[][], meta: { from: number; to: number }): Promise<void> {
   const tx = (await db()).transaction('pending', 'readwrite');
   const cur: PendingRec | undefined = await tx.store.get(mac);
-  const byIdx = new Map(cur?.entries);
+  let older = cur?.older ?? [], entries = cur?.entries ?? [];
+  if (meta.from === 1) {
+    // Read from the start: it replaces the queue, except rows the ring buffer has dropped since.
+    const first = rows.map(clockOf).find((c) => c !== null);
+    older = [...older, ...byEntry(entries)].filter((r) => { const c = clockOf(r); return first === undefined || c === null || c < first!; });
+    entries = [];
+  }
+  const byIdx = new Map(entries);
   rows.forEach((row, i) => byIdx.set(meta.from + i, row));
-  await Promise.all([tx.store.put({ entries: [...byIdx] }, mac), tx.done]);
+  await Promise.all([tx.store.put({ entries: [...byIdx], older }, mac), tx.done]);
 }
 
-export async function getPending(mac: string): Promise<{ rows: Reading[][]; from: number; to: number } | undefined> {
+/** `from`/`to` are the entry numbers of the last read; older rows come first and have none. */
+export async function getPending(mac: string): Promise<{ rows: Reading[][]; from?: number; to?: number } | undefined> {
   const cur: PendingRec | undefined = await (await db()).get('pending', mac);
-  if (!cur?.entries.length) return undefined;
-  const sorted = [...cur.entries].sort((a, b) => a[0] - b[0]);
-  return { rows: sorted.map((e) => e[1]), from: sorted[0][0], to: sorted[sorted.length - 1][0] };
+  const rows = [...(cur?.older ?? []), ...byEntry(cur?.entries ?? [])];
+  if (!rows.length) return undefined;
+  const nums = cur!.entries.map((e) => e[0]);
+  return nums.length ? { rows, from: Math.min(...nums), to: Math.max(...nums) } : { rows };
+}
+
+/** Drops exactly these rows (what a saved file holds); anything queued since stays. */
+export async function removePending(mac: string, rows: Reading[][]): Promise<void> {
+  const gone = new Set(rows.map((r) => JSON.stringify(r)));
+  const tx = (await db()).transaction('pending', 'readwrite');
+  const cur: PendingRec | undefined = await tx.store.get(mac);
+  const entries = (cur?.entries ?? []).filter((e) => !gone.has(JSON.stringify(e[1])));
+  const older = (cur?.older ?? []).filter((r) => !gone.has(JSON.stringify(r)));
+  await Promise.all([entries.length || older.length ? tx.store.put({ entries, older }, mac) : tx.store.delete(mac), tx.done]);
 }
 
 export async function clearPending(mac: string): Promise<void> {

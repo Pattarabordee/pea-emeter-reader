@@ -116,7 +116,7 @@ describe('readBillingMode', () => {
 
   it('full re-read drops stale pending entries above the new E', async () => {
     const mac = 'M-stale';
-    const old = (n: number) => row(n).t === 'structure' ? [{ key: 'clock', obis: '0.0.1.0.0.255', raw: n, scaler: 0, unit: '', value: n, missing: false }] : [];
+    const old = (n: number) => row(n).t === 'structure' ? [{ key: 'clock', obis: '0.0.1.0.0.255', raw: n, scaler: 0, unit: '', value: clockAt(n), missing: false }] : [];
     await db.appendPending(mac, Array.from({ length: 9 }, (_, i) => old(i + 1)), { from: 1, to: 9 });
     await db.setProgress(mac, { lastEntry: 9, lastClock: 12345 });
     const r = await readBillingMode(fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: 4 }).client, mac, 1);
@@ -125,6 +125,41 @@ describe('readBillingMode', () => {
     expect(pend).toMatchObject({ from: 1, to: 4 });
     expect(pend?.rows).toHaveLength(4);
     expect(pend?.rows[0][0].value).toBe(clockAt(1));
+  });
+
+  const saved = (value: number | null) => [{ key: 'clock', obis: '0.0.1.0.0.255', raw: value, scaler: 0, unit: '', value, missing: value === null }];
+  const clocks = async (mac: string) => (await db.getPending(mac))!.rows.map((r) => r[0].value);
+  const meter = (n: number, first: number) => fake({ [BILLING]: 1, [PQ]: 1, [LOAD]: n }, (i) => clockAt(first + i - 1)).client;
+
+  it('a full re-read keeps unexported rows the buffer has dropped, also over a second one', async () => {
+    const mac = 'M-ring';
+    await db.appendPending(mac, [1, 2, 3, 4].map((n) => saved(clockAt(n))), { from: 1, to: 4 });
+    await db.setProgress(mac, { lastEntry: 4, lastClock: 12345 });
+    expect((await readBillingMode(meter(3, 3), mac, 1)).fullReread).toBe(true); // holds rows 3..5 now
+    expect(await clocks(mac)).toEqual([1, 2, 3, 4, 5].map(clockAt));
+    await db.setProgress(mac, { lastEntry: 3, lastClock: 12345 });
+    await readBillingMode(meter(2, 5), mac, 1);
+    expect(await clocks(mac)).toEqual([1, 2, 3, 4, 5, 6].map(clockAt));
+  });
+
+  it('keeps every unexported row when the re-read finds an empty buffer', async () => {
+    const mac = 'M-empty';
+    await db.appendPending(mac, [saved(clockAt(1))], { from: 1, to: 1 });
+    await db.setProgress(mac, { lastEntry: 1, lastClock: clockAt(1) });
+    await readBillingMode(meter(0, 1), mac, 1);
+    expect(await clocks(mac)).toEqual([clockAt(1)]);
+  });
+
+  it('removes only the rows named, wherever they sit in the queue', async () => {
+    const mac = 'M-remove';
+    await db.appendPending(mac, [saved(1), saved(null)], { from: 1, to: 2 });
+    await db.appendPending(mac, [saved(clockAt(1))], { from: 1, to: 1 });
+    const file = (await db.getPending(mac))!.rows;
+    await db.appendPending(mac, [saved(clockAt(2))], { from: 2, to: 2 });
+    await db.removePending(mac, file);
+    expect(await clocks(mac)).toEqual([clockAt(2)]);
+    await db.removePending(mac, (await db.getPending(mac))!.rows);
+    expect(await db.getPending(mac)).toBeUndefined();
   });
 
   it('does not advance progress when appendPending rejects', async () => {

@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   readBillingMode: vi.fn(), read24hVoltage: vi.fn(), getPending: vi.fn(), clearPending: vi.fn(async (_mac: string) => {}),
+  removePending: vi.fn(async (_mac: string, _rows: unknown[]) => {}),
   clearProgress: vi.fn(async (_mac: string) => {}), download: vi.fn(), drawLoadChart: vi.fn(),
 }));
 vi.mock('../profiles/billingMode', () => ({ readBillingMode: m.readBillingMode }));
 vi.mock('../profiles/voltage24h', () => ({ read24hVoltage: m.read24hVoltage }));
-vi.mock('../store/db', () => ({ getPending: m.getPending, clearPending: m.clearPending, clearProgress: m.clearProgress }));
+vi.mock('../store/db', () => ({ getPending: m.getPending, clearPending: m.clearPending, clearProgress: m.clearProgress, removePending: m.removePending }));
 vi.mock('../export/export', async (o) => ({ ...(await o<object>()), download: m.download }));
 vi.mock('./chart', () => ({ drawLoadChart: m.drawLoadChart }));
 import { mountProfiles } from './profiles';
@@ -24,20 +25,58 @@ beforeEach(() => {
 });
 
 describe('fast read modes', () => {
-  it('จดบิล shows counts + pending; Export downloads then clears pending', async () => {
+  it('จดบิล shows counts + pending; Export only downloads, and clearing is a separate confirmed step', async () => {
     m.readBillingMode.mockResolvedValue({ billing: [[]], pq: [[], []], loadAdded: [[], [], []], fullReread: false, nothingNew: false, layoutWarning: false });
     m.getPending.mockResolvedValue({ rows: [[], [], [], []], from: 1, to: 4 });
     btn(root, 'จดบิล (เร็ว)').click();
     await vi.waitFor(() => expect(root.textContent).toContain('Load added 3'));
     expect(root.textContent).toContain('Pending backlog: 4 rows');
-    const order: string[] = [];
-    m.download.mockImplementation(() => order.push('download'));
-    m.clearPending.mockImplementation(async () => { order.push('clear'); });
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    const got = () => btn(root, 'ได้ไฟล์แล้ว ล้างคิว');
+    expect(got().hidden).toBe(true);
     btn(root, 'Export').click();
-    await vi.waitFor(() => expect(order).toEqual(['download', 'clear']));
+    await vi.waitFor(() => expect(got().hidden).toBe(false));
+    got().click(); // not confirmed
+    expect(m.removePending).not.toHaveBeenCalled();
+    expect(m.clearPending).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    m.getPending.mockResolvedValue({ rows: [[], [], [], [], []] }); // rows that came after the file was made stay
+    got().click();
+    await vi.waitFor(() => expect(m.removePending).toHaveBeenCalledWith('AA:BB', [[], [], [], []]));
+    expect(m.clearPending).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
     expect(m.download.mock.calls[0][0]).toMatch(/^AA-BB_billing_\d{4}-\d\d-\d\d\.json$/);
     expect(m.download.mock.calls[0][1]).not.toContain('secret');
     expect(root.querySelector('.status')!.textContent).not.toContain('WARNING');
+  });
+
+  const offList = (name: string) => { shared.meter = { name, mac: '', type: 1, descriptor: 'd', password: 'secret' } as never; };
+  const read = { billing: [], pq: [], loadAdded: [], fullReread: false, nothingNew: true, layoutWarning: false };
+
+  it('an off-list meter is told apart by the number in its advertised name, also in the file name and on reset', async () => {
+    offList('GK009900000001');
+    m.readBillingMode.mockResolvedValue(read);
+    m.getPending.mockResolvedValue(undefined);
+    btn(root, 'จดบิล (เร็ว)').click();
+    await vi.waitFor(() => expect(m.readBillingMode).toHaveBeenCalledWith(expect.anything(), 'GK009900000001', 1));
+    await vi.waitFor(() => expect(btn(root, 'Export').hidden).toBe(false));
+    btn(root, 'Export').click();
+    await vi.waitFor(() => expect(m.download.mock.calls[0]?.[0]).toMatch(/^GK009900000001_billing_/));
+    btn(root, 'อ่านใหม่ทั้งหมด').click();
+    await vi.waitFor(() => expect(m.clearPending).toHaveBeenCalledWith('GK009900000001'));
+    expect(m.clearProgress).toHaveBeenCalledWith('GK009900000001');
+  });
+
+  it.each(['มิเตอร์นอกรายชื่อ', 'METER-1234567'])('does not start or reset for a meter nothing identifies (%s)', async (name) => {
+    offList(name);
+    for (const b of ['จดบิล (เร็ว)', 'อ่านใหม่ทั้งหมด']) {
+      btn(root, b).click();
+      expect(root.querySelector('.status')!.textContent).toMatch(/เก็บครบทุกชุด.*ย้อนหลัง/);
+    }
+    expect(m.readBillingMode).not.toHaveBeenCalled();
+    expect(m.clearProgress).not.toHaveBeenCalled();
+    expect(m.clearPending).not.toHaveBeenCalled();
   });
 
   it('จดบิล shows the layout warning when the live layout differs', async () => {
