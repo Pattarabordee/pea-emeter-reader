@@ -13,6 +13,8 @@ export async function readRange(
 ): Promise<Reading[][]> {
   if (toEntry < fromEntry) return [];
   const out: Reading[][] = [];
+  const clockAt = cols.findIndex((c) => c.kind === 'datetime');
+  let before = '';
   try {
     for (let from = fromEntry; from <= toEntry;) {
       const want = Math.min(CHUNK, toEntry - from + 1);
@@ -23,7 +25,12 @@ export async function readRange(
       }
       if (!rows.length) throw new Error(`profile: no rows from entry ${from} of ${toEntry}`);
       from += rows.length; // a meter may cap the rows per answer
-      for (const r of rows) out.push(decodeRow(r.t === 'structure' ? r.v : [], cols));
+      const page = rows.map((r) => decodeRow(r.t === 'structure' ? r.v : [], cols));
+      // Timed rows never repeat: the same page again means the meter ignores where to start.
+      const seen = clockAt >= 0 && page[0][clockAt].value != null ? JSON.stringify(page[0]) : '';
+      if (seen && seen === before) throw new Error('profile: the meter sent the same rows again');
+      before = seen;
+      out.push(...page);
       opts?.onChunk?.(out.length, out);
     }
     return out;
@@ -36,8 +43,9 @@ export async function readRange(
   if (buf.t !== 'array') throw new Error(`profile: buffer of ${obis} is not an array (got ${buf.t})`);
   const decode = (rows: typeof buf.v) => rows.map((r) => decodeRow(r.t === 'structure' ? r.v : [], cols));
   if (buf.v.length < toEntry) { // keep what came, but never call it complete
-    if (buf.v.length) opts?.onChunk?.(buf.v.length, decode(buf.v));
-    throw new Error(`profile: got ${buf.v.length} of ${toEntry} rows`);
+    const rows = decode(buf.v.slice(fromEntry - 1));
+    if (rows.length) opts?.onChunk?.(rows.length, rows);
+    throw new Error(`profile: got ${rows.length} of ${toEntry - fromEntry + 1} rows`);
   }
   return decode(buf.v.slice(fromEntry - 1, toEntry));
 }

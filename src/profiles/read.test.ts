@@ -45,9 +45,15 @@ describe('readRange', () => {
     const ignores = { get: async () => ({ t: 'array', v: all(60) }) } as unknown as DlmsClient;
     expect(vals(await readRange(ignores, OBIS, cols, 1, 60))).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
     expect(vals(await readRange(ignores, OBIS, cols, 31, 60))[0]).toBe(31);
+    const timed: ColumnSpec[] = [{ key: 'clock', obis: '0.0.1.0.0.255', kind: 'datetime', scaler: 0, unit: '' }];
+    const page = Array.from({ length: 25 }, (_, i): DlmsData => ({ t: 'structure', v: [{ t: 'datetime', v: { date: new Date(i * 9e5), missing: false } }] }));
+    const stuck = { get: async () => ({ t: 'array', v: page }) } as unknown as DlmsClient;
+    await expect(readRange(stuck, OBIS, timed, 1, 100)).rejects.toThrow('same rows again');
     let kept = 0;
     await expect(readRange(fake(20, true).client, OBIS, cols, 1, 50, { onChunk: (n) => { kept = n; } })).rejects.toThrow('got 20 of 50');
     expect(kept).toBe(20);
+    await expect(readRange(fake(20, true).client, OBIS, cols, 11, 50, { onChunk: (n) => { kept = n; } })).rejects.toThrow('got 10 of 40');
+    expect(kept).toBe(10);
   });
 
   it('returns [] with no GET when toEntry < fromEntry', async () => {

@@ -9,7 +9,7 @@ import { readPicked } from './readFile';
 import { renderDashboard } from './dashboard';
 
 const TIMEOUT_MS = 10_000;
-export const READ_TIMEOUT_MS = 120_000; // whole readLive batch, with room for the client's own reconnects
+export const READ_TIMEOUT_MS = 200_000; // whole readLive batch, with room for the client's own reconnects
 const OPEN_TIMEOUT_MS = 100_000; // SNRM + AARQ, with the same room
 const INTERVAL_MS = 2_000;
 

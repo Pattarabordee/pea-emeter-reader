@@ -85,7 +85,7 @@ export function mountHistory(root: HTMLElement): void {
     for (const b of buttons) b.disabled = true;
     // the Live poll holds the link most of the time: wait for its turn to end instead of asking the user to retry
     shared.waiting = true;
-    for (let i = 0; shared.busy && i < 1200; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
+    for (let i = 0; shared.busy && i < 2100; i++) { status.textContent = 'รอการอ่านค่าสดจบรอบ…'; await new Promise((r) => setTimeout(r, 100)); }
     shared.waiting = false;
     const c = shared.client, m = shared.meter;
     if (!c || !m || shared.busy) {
@@ -179,7 +179,8 @@ export function mountHistory(root: HTMLElement): void {
       await saving.catch(() => {});
       await refreshList().catch(() => {});
       const msg = `อ่านไม่สำเร็จ (${(e as Error).message}) ตัดการเชื่อมต่อแล้ว กด Connect ที่หน้า Live ใหม่${kept ? ` — บันทึกส่วนที่อ่านได้ไว้แล้ว ${kept} ชุด` : ''}`;
-      try { await shared.end?.(msg); } finally { status.textContent = msg; }
+      try { if (shared.client === c) await shared.end?.(msg); } // after Stop, a newer session is not ours to end
+      finally { status.textContent = msg; }
     } finally {
       clearInterval(stall);
       document.removeEventListener('visibilitychange', keepAwake);

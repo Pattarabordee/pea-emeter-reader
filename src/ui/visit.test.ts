@@ -130,6 +130,16 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(v.log.connects).toBe(2);
   });
 
+  it('Stop while history is reconnecting, then Connect: the old read does not end the new session', async () => {
+    let hang = true;
+    const v = await visit({ fault: (_, obis) => (hang && obis === LOAD ? 'hang' : undefined) });
+    v.press(v.hist, 'กราฟแรงดัน + ไฟล์ SAP'); await vi.advanceTimersByTimeAsync(21_200);
+    v.press(v.live, 'Stop / Disconnect'); hang = false;
+    await vi.advanceTimersByTimeAsync(0);
+    v.press(v.live, 'Connect'); await vi.advanceTimersByTimeAsync(30_000);
+    expect(v.text(v.live)).toContain('อัปเดต');
+  });
+
   it('a live register that always hangs does not lock the history out', async () => {
     const v = await visit({ fault: (n, obis) => (n > 20 && obis === '1.0.13.7.0.255' ? 'hang' : undefined) });
     await vi.advanceTimersByTimeAsync(5000);
