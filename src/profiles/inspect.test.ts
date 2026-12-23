@@ -40,6 +40,9 @@ describe('judgeLeak', () => {
     expect(judgeLeak('normal', snap(LN, [5, 4], [5.1, 4.1]), 1).level).toBe('suspect');
     expect(judgeLeak('normal', snap(LN, [5, 4], [5, 5]), 1).level).toBe('unknown'); // load switched between the two reads
     expect(judgeLeak('normal', snap(LN, [5, null]), 1).level).toBe('unknown');
+    expect(judgeLeak('normal', snap(LN, [5, 4], [4, 5]), 1).level).toBe('unknown'); // the direction must hold too
+    expect(judgeLeak('normal', snap(LN, [5, 4], [5, 4]), 1).text).toMatch(/น้อยกว่าสายไฟ.*รั่วลงดิน/);
+    expect(judgeLeak('normal', snap(LN, [4, 5], [4, 5]), 1).text).toMatch(/มากกว่าสายไฟ.*มากกว่าไฟรั่ว/);
     expect(judgeLeak('normal', snap(LN, [5, 1], [5, 1]), 3).level).toBe('unknown');
   });
 });

@@ -53,6 +53,13 @@ describe('readBillingMode', () => {
     expect(await db.getPending(mac)).toMatchObject({ from: 1, to: 5 });
   });
 
+  it('hands over bill and pq before the load read, so a link lost there costs neither', async () => {
+    const { client } = fake({ [BILLING]: 3, [PQ]: 2, [LOAD]: 5 }, (n) => { if (n > 3) throw new Error('link lost'); return clockAt(n); });
+    const kept: { kind: string; rows: (number | null)[][] }[] = [];
+    await expect(readBillingMode(client, 'M-keep', 1, async (p) => { kept.push(p); })).rejects.toThrow();
+    expect(kept.map((p) => [p.kind, p.rows.length, p.rows[0][0]])).toEqual([['billing', 3, clockAt(1)], ['event', 2, clockAt(1)]]);
+  });
+
   it('second visit reads only the 3 new load entries; billing+pq still full', async () => {
     const mac = 'M-delta';
     await db.setProgress(mac, { lastEntry: 5, lastClock: clockAt(5) });

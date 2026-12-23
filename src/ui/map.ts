@@ -89,7 +89,7 @@ export function mountMap(root: HTMLElement, onPick: (p: Place) => string): () =>
     const m = map = lf.map(box, { preferCanvas: true }).setView([15, 101], 6);
     lf.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(m);
     layer = lf.layerGroup().addTo(m);
-    listPlaces().then(show).catch((e) => { status.textContent = `เปิดพิกัดที่บันทึกไว้ไม่ได้ (${(e as Error).message})`; });
+    listPlaces().then((saved) => show(places.length ? places : saved)).catch((e) => { status.textContent = `เปิดพิกัดที่บันทึกไว้ไม่ได้ (${(e as Error).message})`; });
     if (!('geolocation' in navigator)) { status.textContent = 'เบราว์เซอร์นี้หาตำแหน่ง GPS ไม่ได้'; return; }
     let first = true;
     navigator.geolocation.watchPosition((g) => {

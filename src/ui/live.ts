@@ -2,6 +2,7 @@ import { bangkokIso } from '../export/format';
 import { DlmsClient } from '../dlms/client';
 import { advertisedNames, connectMeter, type BleTransport } from '../ble/transport';
 import { readLive } from '../profiles/live';
+import { meaning } from '../profiles/events';
 import type { Reading } from '../profiles/templates';
 import { parseMeterList, type MeterEntry } from '../store/meterList';
 import { COMMON, getPassword, listMeters, saveMeters, setPassword } from '../store/db';
@@ -32,7 +33,7 @@ export function renderReadings(el: HTMLElement, readings: Reading[]): void {
   for (const r of readings) {
     const tr = document.createElement('tr');
     if (r.missing) tr.className = 'missing';
-    const val = r.missing || r.value === null ? '—' : r.key === 'clock' ? bangkokIso(r.value).slice(0, 19).replace('T', ' ') : `${r.value}${r.unit ? ' ' + r.unit : ''}`;
+    const val = r.missing || r.value === null ? '—' : r.key === 'clock' ? bangkokIso(r.value).slice(0, 19).replace('T', ' ') : `${r.value}${r.unit ? ' ' + r.unit : ''} ${meaning(r, r.value)}`.trim();
     const raw = r.missing || r.raw === null ? '—' : String(r.raw);
     for (const t of [label(r.key), val, r.obis, raw]) tr.appendChild(document.createElement('td')).textContent = t;
     body.appendChild(tr);
@@ -58,6 +59,7 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ''): HTMLElemen
 /** The one connected link, shared with the stored-data screens. `busy` serialises GETs: the Live poll skips a tick while a profile read runs, or is `waiting` to. */
 export const shared: {
   client?: DlmsClient; meter?: MeterEntry; busy: boolean; waiting?: boolean; linking?: boolean; // linking = from pressing connect until connected or given up
+  saved?: () => void; // a read was saved outside the history screen: its list is out of date
   end?: (msg: string) => Promise<void>;
   pick?: (mac: string, label: string, phase?: string) => boolean; // select a meter by MAC (from the map), adding it when it isn't in the imported list
 } = { busy: false };
@@ -95,7 +97,10 @@ export function mountLive(root: HTMLElement): void {
   help.open = !localStorage.getItem(CONNECTED);
   if (help.open) void getPassword(COMMON).then((p) => { if (p) help.open = false; }); // connected before the flag existed
   const status = h('p'); status.className = 'status';
+  const whose = h('h3'); // the meter the values below came from: they stay on screen after the link ends
   const out = h('div');
+  let valuesOf: string | undefined; // MAC they were read from, '' off-list
+  const clearValues = () => { if (!session && valuesOf !== (offList.checked ? '' : picker.value)) { whose.textContent = ''; out.replaceChildren(); } };
   // Off-list mode: connect to a meter not in the .txt list by scanning. Web Bluetooth has no MAC, so the user
   // picks the device in the chooser (by advertised name) and supplies the password + phase here.
   const offList = h('input'); offList.type = 'checkbox';
@@ -104,10 +109,11 @@ export function mountLive(root: HTMLElement): void {
   typeSel.append(Object.assign(h('option', '1 เฟส'), { value: '1' }), Object.assign(h('option', '3 เฟส'), { value: '3' }));
   const typeRow = h('div'); typeRow.className = 'row'; typeRow.hidden = true;
   typeRow.append(h('span', 'ชนิดมิเตอร์'), typeSel);
-  root.append(h('h2', 'ค่าสด'), help, file, picker, offLabel, typeRow, pw, connect, stop, status, out);
+  root.append(h('h2', 'ค่าสด'), help, file, picker, offLabel, typeRow, pw, connect, stop, status, whose, out);
   offList.onchange = () => {
     typeRow.hidden = !offList.checked;
     picker.hidden = offList.checked;
+    clearValues();
     void loadPw();
   };
 
@@ -120,6 +126,7 @@ export function mountLive(root: HTMLElement): void {
   const refreshList = async () => {
     meters = await listMeters();
     picker.replaceChildren(...meters.map((m) => Object.assign(h('option', `${m.name} (${m.mac}) — เลือกชื่อนี้ในหน้าต่าง Bluetooth`), { value: m.mac })));
+    clearValues();
     await loadPw();
   };
   // A stored password needs no typing: the box is hidden until a connect fails (the stored one may be wrong).
@@ -129,7 +136,7 @@ export function mountLive(root: HTMLElement): void {
     pw.value = (await getPassword(m?.mac ?? COMMON)) ?? '';
     pw.hidden = !!pw.value;
   };
-  picker.onchange = () => void loadPw();
+  picker.onchange = () => { clearValues(); void loadPw(); };
   file.onchange = async () => {
     const f = file.files?.[0];
     if (!f) return;
@@ -158,6 +165,7 @@ export function mountLive(root: HTMLElement): void {
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: { transport: BleTransport; client: DlmsClient } | undefined;
 
+  let shown = ''; // meter and time of the values on screen
   let attempt = 0; // Stop during a connect makes that connect stale
   const end = async (msg: string) => {
     attempt++;
@@ -171,6 +179,8 @@ export function mountLive(root: HTMLElement): void {
       try { await withTimeout(s.client.release(), 'release'); } catch { /* link may already be gone */ }
       s.transport.disconnect();
     }
+    if (out.hasChildNodes()) whose.textContent = `ค่าล่าสุดของ ${shown} (ไม่ได้เชื่อมต่อแล้ว)`;
+    clearValues(); // another meter was picked meanwhile
     connect.disabled = false; stop.disabled = true;
     status.textContent = msg;
   };
@@ -186,6 +196,7 @@ export function mountLive(root: HTMLElement): void {
     offList.checked = false; typeRow.hidden = true; picker.hidden = false;
     picker.value = m.mac;
     serials.set(m.mac, label);
+    clearValues();
     void loadPw();
     status.textContent = `เลือก ${label} แล้ว กด "เชื่อมต่อ" แล้วเลือกชื่อ ${m.name} ในหน้าต่าง Bluetooth`;
     return true;
@@ -240,6 +251,7 @@ export function mountLive(root: HTMLElement): void {
       session = { transport, client };
       await withTimeout(client.open(), 'associate', OPEN_TIMEOUT_MS);
       if (mine !== attempt) return;
+      whose.textContent = ''; out.replaceChildren(); // not before: a failed connect keeps the last values
       shared.client = client; shared.meter = m; shared.linking = false;
       localStorage.setItem(CONNECTED, '1');
       help.open = false;
@@ -253,6 +265,9 @@ export function mountLive(root: HTMLElement): void {
           const values = await withTimeout(readLive(client, m.type), 'read', READ_TIMEOUT_MS);
           if (session?.client !== client) return;
           renderDashboard(out, values);
+          valuesOf = m.mac;
+          shown = `${m.name} · ${new Date().toLocaleTimeString('th-TH')}`;
+          whose.textContent = m.name;
           status.textContent = `${m.name} · อัปเดต ${new Date().toLocaleTimeString()}`;
         } catch (e) {
           if (session?.client !== client) return; // stopped meanwhile: a newer session is not ours to end

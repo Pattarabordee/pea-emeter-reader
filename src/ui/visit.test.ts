@@ -78,6 +78,31 @@ describe('a visit to a simulated GUNKUL meter', { timeout: 30_000 }, () => {
     expect(await open()).toBe(false);
   });
 
+  it('values on screen always name their meter, and never stand under another selection', async () => {
+    const v = await visit();
+    const { shared } = await import('./live');
+    const whose = () => v.live.querySelector('h3')!.textContent;
+    expect(whose()).toBe('9900000001');
+    v.press(v.live, 'หยุดเชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(whose()).toMatch(/^ค่าล่าสุดของ 9900000001 .*ไม่ได้เชื่อมต่อแล้ว/);
+    expect(v.live.textContent).toContain('["voltage",229.5]');
+    shared.pick!('00:99:00:00:00:02', '9900000002', '1');
+    expect(whose()).toBe('');
+    expect(v.live.textContent).not.toContain('["voltage"');
+  });
+
+  it('a meter picked while another is connected does not inherit its values after Stop', async () => {
+    const v = await visit();
+    const { shared } = await import('./live');
+    shared.pick!('00:99:00:00:00:02', '9900000002', '1');
+    expect(v.live.querySelector('h3')!.textContent).toBe('9900000001'); // still connected to it
+    v.press(v.live, 'หยุดเชื่อมต่อ');
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(v.live.querySelector('h3')!.textContent).toBe('');
+    expect(v.live.textContent).not.toContain('["voltage"');
+  });
+
   it('gets through failed first connects', async () => {
     const v = await visit({ failConnects: 2 });
     expect(v.text(v.live)).toContain('อัปเดต');

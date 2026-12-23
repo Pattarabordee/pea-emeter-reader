@@ -15,7 +15,8 @@ const UNITS: Record<number, string> = { 27: 'W', 28: 'VA', 29: 'var', 30: 'Wh', 
 
 export type ProfileColumn = { key: string; obis: string; unit: string; scaler: number };
 export type ProfileData = {
-  kind: ProfileKind | 'live'; note?: string; obis: string; error?: string; periodSec: number; entries: number;
+  kind: ProfileKind | 'live'; note?: string; result?: string; // result = what the app concluded from it, as shown then
+  obis: string; error?: string; periodSec: number; entries: number;
   columns: ProfileColumn[]; rows: (number | null)[][]; // rows[i][0] = epoch ms, then one cell per column
   noScale?: string[]; // keys of columns whose scale the meter would not give: their values are raw
   gapless?: true; // every request was checked against the rows before it. Limit: of a run of equal rows, some may still be missing
@@ -52,6 +53,17 @@ export async function scaledColumns(client: DlmsClient, obis: string, template: 
     else if (c.unit || [3, 4, 5].includes(objects[i]?.classId)) { cols[i] = { ...c, scaler: 0, unit: '' }; noScale.push(c.key); }
   }
   return { ok, columns: cols, noScale };
+}
+
+/** Rows read by the quick modes, in the shape the saved reads use. */
+export function asProfile(kind: ProfileKind, rows: Reading[][], o: { unchecked: boolean; noScale?: string[]; periodSec?: number; note?: string }): ProfileData {
+  const at = rows[0]?.findIndex((r) => r.key === 'clock') ?? -1, rest = (r: Reading[]) => r.filter((_, i) => i !== at);
+  return {
+    kind, obis: kind === 'log' ? '' : PROFILES[kind].obis, periodSec: o.periodSec ?? 0, entries: rows.length,
+    columns: rest(rows[0] ?? []).map((r) => ({ key: r.key, obis: r.obis, unit: r.unit, scaler: r.scaler })),
+    rows: rows.map((r) => [at < 0 ? null : r[at].value, ...rest(r).map((x) => x.value)]),
+    ...(o.note && { note: o.note }), ...(o.noScale?.length && { noScale: o.noScale }), ...(!o.unchecked && { gapless: true as const }),
+  };
 }
 
 /** Rows per day of the load profile (capture period; 15 min when unreadable). */

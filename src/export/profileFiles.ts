@@ -1,4 +1,5 @@
 import type { ProfileData } from '../profiles/history';
+import { isAlarm, isEventCodeObis, meaning } from '../profiles/events';
 import { bangkokIso } from './format';
 
 const DEMAND_IMPORT = /^1\.0\.1\.27\./;
@@ -21,9 +22,14 @@ export function sapText(pea: string, p: ProfileData): string | null {
   return lines.join('\r\n') + '\r\n';
 }
 
-/** Wide CSV for Excel: BOM, `เวลา` (Bangkok) then one column per captured value with its unit; empty = unreadable. */
+/** Wide CSV for Excel: BOM, `เวลา` (Bangkok) then one column per captured value with its unit; empty = unreadable.
+ *  After them: what each code means, and what the measurement was and showed (a leak check). */
 export function profileCsv(p: ProfileData): string {
   const head = ['เวลา', ...p.columns.map((c) => `${c.key} [${c.obis}]${p.noScale?.includes(c.key) ? ' (ค่าดิบ)' : c.unit ? ` (${c.unit})` : ''}`)];
-  const rows = p.rows.map((r) => [r[0] == null ? '' : bangkokIso(r[0]).slice(0, 19).replace('T', ' '), ...r.slice(1).map((v) => (v == null ? '' : String(v)))]);
+  const coded = p.columns.flatMap((c, i) => (isAlarm(c.obis) || isEventCodeObis(c.obis) || p.rows.some((r) => meaning(c, r[i + 1])) ? [{ c, i }] : []));
+  const said = ([['สภาพตอนวัด', p.kind === 'live' ? p.note : ''], ['ผล', p.result]] as const).flatMap(([h, t]) => (t ? [[h, t] as const] : []));
+  head.push(...coded.map(({ c }) => `${c.key} (${isAlarm(c.obis) ? 'เคยเกิดในงวดนั้น ต้องตรวจหน้างาน' : 'ความหมาย'})`), ...said.map(([t]) => t));
+  const rows = p.rows.map((r) => [r[0] == null ? '' : bangkokIso(r[0]).slice(0, 19).replace('T', ' '), ...r.slice(1).map((v) => (v == null ? '' : String(v))),
+    ...coded.map(({ c, i }) => meaning(c, r[i + 1])), ...said.map(([, t]) => t)]);
   return '﻿' + [head, ...rows].map((r) => r.map((s) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)).join(',')).join('\r\n') + '\r\n';
 }

@@ -1,12 +1,14 @@
 import { getEntriesInUse, readRowsByEntry } from '../dlms/profile';
+import { ALARM_CAUTION, isAlarm } from '../profiles/events';
+import { profileCsv } from '../export/profileFiles';
 import { decodeRow } from '../profiles/decode';
-import { scaledColumns } from '../profiles/history';
+import { asProfile, scaledColumns, type ProfileData } from '../profiles/history';
 import { billingTemplate, eventTemplate, loadTemplate, type ColumnSpec, type Reading } from '../profiles/templates';
 import { download, toCsv, toJson } from '../export/export';
 import { bangkokIso, exportName, meterKey } from '../export/format';
 import { readBillingMode } from '../profiles/billingMode';
 import { read24hVoltage } from '../profiles/voltage24h';
-import { clearProgress, getPending, removePending } from '../store/db';
+import { clearProgress, getPending, removePending, saveRead } from '../store/db';
 import { drawLoadChart } from './chart';
 import { linkFree, noScaleText, READ_TIMEOUT_MS, renderReadings, shared, withTimeout } from './live';
 
@@ -102,7 +104,7 @@ export function mountProfiles(root: HTMLElement): void {
     }));
     // commit state only after the reads and decode succeeded
     rows = got; readFrom = src; readBy = c; csv.disabled = json.disabled = got.length === 0; tab = t; total = tot; layout = lay; page = p;
-    warn.textContent = [...(lay.ok ? [] : [LAYOUT_WARN]), ...(lay.noScale.length ? [noScaleText(lay.noScale)] : [])].join(' — ');
+    warn.textContent = [...(lay.ok ? [] : [LAYOUT_WARN]), ...(lay.noScale.length ? [noScaleText(lay.noScale)] : []), ...(got.length && lay.columns.some((c) => isAlarm(c.obis)) ? [ALARM_CAUTION] : [])].join(' — ');
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     pos.textContent = ` ${src.name} · ${tab.label}: หน้า ${page + 1}/${pages} (${total} รายการ) `;
     first.disabled = prev.disabled = page <= 0;
@@ -141,6 +143,25 @@ export function mountProfiles(root: HTMLElement): void {
 
   // Fast read modes: same guarded() busy/timeout/teardown path as the tabs.
   let exportFn: (() => Promise<void>) | undefined;
+  /** Quick reads go to the list of saved reads at once, so closing the page or reading something else loses nothing. */
+  const keeper = (src: Source) => {
+    const line = h('div'), ok = h('p');
+    line.append(ok);
+    const names: string[] = [];
+    const keep = async (what: string, profile: ProfileData) => {
+      const at = bangkokIso(Date.now()).slice(0, 16).replace(/\D/g, '');
+      try {
+        await saveRead({ at: Date.now(), mac: src.mac, name: src.name, profile });
+        names.push(`${what} ${profile.rows.length} แถว`);
+        ok.textContent = `เก็บไว้ที่หน้า ย้อนหลัง แล้ว: ${names.join(', ')}`;
+        shared.saved?.();
+      } catch (e) { // its own file at once: the export button comes only after the whole read
+        line.append(h('p', `บันทึก${what}ลงเครื่องไม่ได้ (${(e as Error).message}) ให้ดาวน์โหลดก่อนอ่านใหม่หรือปิดหน้านี้`),
+          Object.assign(h('button', `ดาวน์โหลด${what} (CSV)`), { onclick: () => download(`${profile.kind}-${src.name}-${at}${profile.gapless ? '' : '-unchecked'}.csv`, profileCsv(profile), 'text/csv;charset=utf-8') }));
+      }
+    };
+    return { line, keep };
+  };
   const keyOf = () => shared.meter && meterKey(shared.meter.mac, shared.meter.name);
   const billingMode = async () => {
     if (shared.meter && !keyOf()) { status.textContent = NO_KEY; return; }
@@ -150,7 +171,9 @@ export function mountProfiles(root: HTMLElement): void {
     const c = shared.client!, m = shared.meter!, key = keyOf(), src = source();
     if (!key) { status.textContent = NO_KEY; return; } // another meter was connected while this waited its turn
     status.textContent = 'กำลังอ่าน…'; modeCanvas.hidden = true; modeExp.hidden = true; got.hidden = true;
-    const r = await withTimeout(readBillingMode(c, key, m.type), 'billing mode', MODE_TIMEOUT_MS);
+    const kept = keeper(src);
+    modeOut.replaceChildren(kept.line); // on screen from the start: if the load read fails, it says what is safe
+    const r = await withTimeout(readBillingMode(c, key, m.type, (p) => kept.keep(p.kind === 'billing' ? 'บิล' : 'PQ', p)), 'billing mode', MODE_TIMEOUT_MS);
     const left = h('p'), doubt = h('p', UNCHECKED);
     const showQueue = async () => {
       const pend = await getPending(key);
@@ -160,7 +183,7 @@ export function mountProfiles(root: HTMLElement): void {
     await showQueue();
     modeOut.replaceChildren(
       h('p', `${src.name} · บิล ${r.billing.length} · PQ ${r.pq.length} · โหลดใหม่ ${r.loadAdded.length} แถว${r.fullReread ? ' (อ่านใหม่ทั้งหมด)' : r.nothingNew ? ' (ไม่มีข้อมูลใหม่)' : ''}`),
-      left, doubt,
+      kept.line, left, doubt,
       ...(r.layoutWarning ? [h('p', LAYOUT_WARN)] : []), ...(r.noScale.length ? [h('p', noScaleText(r.noScale))] : []),
     );
     exportFn = async () => {
@@ -186,7 +209,9 @@ export function mountProfiles(root: HTMLElement): void {
       if ((e as Error).message === 'no voltage column') { status.textContent = 'มิเตอร์นี้ไม่มีคอลัมน์แรงดัน'; return; } // clean refusal; link still in sync
       throw e;
     }
-    modeOut.replaceChildren(h('p', `${src.name} · ${v.rows.length} แถว ทุก ${v.periodSec} วินาที`), ...(v.unchecked ? [h('p', UNCHECKED)] : []));
+    const kept = keeper(src);
+    if (v.rows.length) await kept.keep('แรงดัน', asProfile('load', v.rows, { unchecked: v.unchecked, periodSec: v.periodSec, note: 'แรงดัน 24 ชม.' }));
+    modeOut.replaceChildren(h('p', `${src.name} · ${v.rows.length} แถว ทุก ${v.periodSec} วินาที`), kept.line, ...(v.unchecked ? [h('p', UNCHECKED)] : []));
     modeCanvas.hidden = v.rows.length === 0;
     if (!modeCanvas.hidden) drawLoadChart(modeCanvas, v.rows);
     exportFn = async () => download(exportName(key, 'voltage24h') + '.csv', voltageCsv(v.rows, { ...src, periodSec: v.periodSec, unchecked: v.unchecked }), 'text/csv;charset=utf-8');

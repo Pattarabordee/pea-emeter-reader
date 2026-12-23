@@ -1,6 +1,6 @@
 import { loadRowsPerDay, PROFILES, readProfile, type ProfileData, TAIL } from '../profiles/history';
 import { getObjectList, judgeLeak, LEAK_STATES, readSnapshot, type LeakState } from '../profiles/inspect';
-import { EVENT_CODE, isEventCodeObis, OVER_V, UNDER_V } from '../profiles/events';
+import { ALARM_CAUTION, isAlarm, isEventCodeObis, meaning, OVER_V, UNDER_V } from '../profiles/events';
 import { profileCsv, sapText } from '../export/profileFiles';
 import { bangkokIso } from '../export/format';
 import { download } from '../export/export';
@@ -86,7 +86,7 @@ export function mountHistory(root: HTMLElement): void {
     const base = `${p.kind}${p.kind === 'log' ? `_${p.obis}` : ''}-${r.name}-${bangkokIso(r.at).slice(0, 16).replace(/[-:T]/g, '')}`, state = p.error ? '-incomplete' : unchecked(p) ? '-unchecked' : '';
     const actions = h('div'); actions.className = 'row';
     actions.append(btn('ดาวน์โหลด CSV', () => download(`${base}${state}.csv`, profileCsv(p), 'text/csv;charset=utf-8')));
-    if (p.kind === 'load') actions.append(btn('ดาวน์โหลดไฟล์ SAP', () => {
+    if (p.kind === 'load' && !p.note) actions.append(btn('ดาวน์โหลดไฟล์ SAP', () => {
       const pea = /^\d{10}$/.test(r.name) ? r.name : prompt('เลข PEA ของมิเตอร์ (10 หลัก)', r.name)?.trim();
       if (!pea) return;
       const text = sapText(pea, p);
@@ -95,6 +95,7 @@ export function mountHistory(root: HTMLElement): void {
     }));
     const parts: HTMLElement[] = [h('h3', `${r.name} · ${kindName(p)} · อ่านเมื่อ ${time(r.at)} · ${p.rows.length} แถว`)];
     if (p.error) parts.push(h('p', `อ่านไม่ครบ (${p.error}) แต่เก็บ ${p.rows.length} แถวที่อ่านได้ไว้แล้ว${p.kind === 'live' ? '' : p.gapless && p.rows.length >= TAIL ? ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้งเพื่ออ่านต่อ' : ' เชื่อมต่อมิเตอร์นี้แล้วกดอ่านอีกครั้ง จะอ่านใหม่ตั้งแต่ต้น'}`));
+    if (p.result) parts.push(h('p', p.result));
     if (p.noScale) parts.push(h('p', noScaleText(p.noScale)));
     if (unchecked(p)) parts.push(h('p', 'ยืนยันไม่ได้ว่าทุกแถวต่อเนื่องกัน อาจมีบางแถวขาดหาย'));
     parts.push(actions);
@@ -111,6 +112,8 @@ export function mountHistory(root: HTMLElement): void {
       return d;
     }) : [h('p', 'ยังไม่มี')]));
   };
+
+  shared.saved = () => void refreshList().catch(() => {});
 
   const run = async (what: 'event' | 'load' | 'all' | 'leak') => {
     const n = Number(days.value), state = stateSel.value as LeakState, t0 = Date.now();
@@ -182,14 +185,18 @@ export function mountHistory(root: HTMLElement): void {
         stall = setInterval(() => { if (Date.now() - Math.max(last, c.lastRx ?? 0) > STALL_MS) rej(new Error(`มิเตอร์ไม่ตอบเกิน ${STALL_MS / 1000} วินาที`)); }, 2000);
       });
       const work = (async (): Promise<string> => {
-        const live = async (samples: number, note?: string) => {
+        const live = async (samples: number, note?: string, judge?: (p: ProfileData) => string) => {
           const p = await readSnapshot(c, m.type, samples, note, (k) => { if (!stopped) { last = Date.now(); status.textContent = `วัดค่าสด ${k}/${samples}`; } });
+          if (judge) p.result = judge(p);
           await finish(p);
           return p;
         };
         if (what === 'leak') {
-          const r = judgeLeak(state, await live(LEAK_SAMPLES, `ตรวจไฟรั่ว: ${LEAK_STATES[state]}`), m.type);
-          return `${{ ok: '✅ ไม่พบสัญญาณ', suspect: '⚠️ น่าสงสัย', unknown: '❔ สรุปไม่ได้' }[r.level]} (${LEAK_STATES[state]}): ${r.text}`;
+          const p = await live(LEAK_SAMPLES, `ตรวจไฟรั่ว: ${LEAK_STATES[state]}`, (q) => {
+            const r = judgeLeak(state, q, m.type);
+            return `${{ ok: '✅ ไม่พบสัญญาณ', suspect: '⚠️ น่าสงสัย', unknown: '❔ สรุปไม่ได้' }[r.level]} (${LEAK_STATES[state]}): ${r.text}`;
+          });
+          return p.result!;
         }
         const refused: string[] = [];
         const add = async (...a: Parameters<typeof profile>) => { const p = await profile(...a); if (p.error) refused.push(kindName(p) + (p.rows.length ? ' (ได้บางส่วน)' : '')); };
@@ -244,11 +251,11 @@ function eventView(p: ProfileData): HTMLElement[] {
     const tr = table.insertRow();
     const k = code(r);
     if (UNDER_V.has(k ?? -1) || OVER_V.has(k ?? -1)) tr.className = 'warn';
-    for (const t of [time(r[0]), ...(ci < 0 ? [] : [k == null ? '—' : `${k} ${EVENT_CODE[k] ?? ''}`]), ...others.map(({ i }) => (r[i + 1] == null ? '—' : String(r[i + 1])))]) tr.insertCell().textContent = t;
+    for (const t of [time(r[0]), ...(ci < 0 ? [] : [k == null ? '—' : `${k} ${meaning(p.columns[ci], k)}`]), ...others.map(({ c, i }) => (r[i + 1] == null ? '—' : `${r[i + 1]} ${meaning(c, r[i + 1])}`.trim()))]) tr.insertCell().textContent = t;
   }
   const wrap = h('div'); wrap.className = 'scroll'; wrap.append(table);
   const more = p.rows.length > MAX_TABLE ? [h('p', `แสดง ${MAX_TABLE} แถวล่าสุดจาก ${p.rows.length} แถว ดูทั้งหมดได้ใน CSV`)] : [];
-  if (ci < 0) return [...more, wrap];
+  if (ci < 0) return [...more, ...(p.columns.some((c) => isAlarm(c.obis)) ? [h('p', ALARM_CAUTION)] : []), wrap];
   return [h('p', `แรงดันตก ${under} ครั้ง · แรงดันเกิน ${over} ครั้ง (จาก ${p.rows.length} เหตุการณ์)`), ...more, wrap];
 }
 
