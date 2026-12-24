@@ -64,7 +64,7 @@ export function download(filename: string, text: string, mime: string): void {
   }
   bar.append(close);
   document.body.append(bar);
-  msg.textContent = !ios ? `ดาวน์โหลดแล้ว: ${filename} เปิดดูในโฟลเดอร์ดาวน์โหลดว่ามีไฟล์จริงก่อนล้างข้อมูล`
+  msg.textContent = !ios ? `สั่งดาวน์โหลดแล้ว: ${filename} เปิดดูในโฟลเดอร์ดาวน์โหลดว่ามีไฟล์จริงก่อนล้างข้อมูล`
     : canShare ? `ไฟล์พร้อมแล้ว: ${filename} กด "บันทึกไฟล์" แล้วเลือก "บันทึกไปยังไฟล์"`
       : `แอปนี้บันทึกไฟล์ ${filename} ไม่ได้ กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต`;
 }

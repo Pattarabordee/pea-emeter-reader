@@ -22,7 +22,7 @@ describe('download', () => {
     download('b.csv', 'x', 'text/csv');
     expect(clicked).toHaveBeenCalledTimes(2);
     expect(document.querySelectorAll('.filebar')).toHaveLength(1);
-    expect(bar().textContent).toContain('ดาวน์โหลดแล้ว: b.csv');
+    expect(bar().textContent).toContain('สั่งดาวน์โหลดแล้ว: b.csv');
     button('ปิด')!.click();
     expect(document.querySelector('.filebar')).toBeNull();
   });
