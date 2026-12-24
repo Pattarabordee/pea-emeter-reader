@@ -43,6 +43,7 @@ p { line-height: 1.45; }
 /* result of a file export, above the tab bar */
 .filebar { position: fixed; z-index: 11; left: 0; right: 0; bottom: calc(4.6rem + env(safe-area-inset-bottom)); max-width: 28.3rem; margin: 0 auto; width: calc(100% - 1.7rem); box-shadow: 0 4px 16px rgba(16,24,40,.25); }
 .filebar span { flex: 1 1 100%; overflow-wrap: anywhere; }
+body:has(.filebar) main { padding-bottom: calc(17rem + env(safe-area-inset-bottom)); } /* the last controls can scroll clear of it */
 
 /* controls */
 button, select, input {

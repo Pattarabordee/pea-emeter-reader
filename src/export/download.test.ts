@@ -17,12 +17,14 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('download', () => {
   it('saves the file and says so, one bar at a time', () => {
-    setup(ANDROID);
+    setup(ANDROID, { canShare: () => true }); // Chrome says so for every file, then refuses CSV and JSON
     download('a.csv', 'x', 'text/csv');
     download('b.csv', 'x', 'text/csv');
     expect(clicked).toHaveBeenCalledTimes(2);
     expect(document.querySelectorAll('.filebar')).toHaveLength(1);
     expect(bar().textContent).toContain('สั่งดาวน์โหลดแล้ว: b.csv');
+    expect(button('บันทึกไฟล์')).toBeUndefined();
+    expect(bar().querySelectorAll('button')).toHaveLength(1);
     button('ปิด')!.click();
     expect(document.querySelector('.filebar')).toBeNull();
   });
@@ -32,7 +34,7 @@ describe('download', () => {
     setup(IPHONE, { canShare: () => true, share });
     download('a.json', '{"ก":1}', 'application/json');
     expect(clicked).not.toHaveBeenCalled();
-    expect(bar().textContent).toContain('ไฟล์พร้อมแล้ว: a.json');
+    expect(bar().textContent).toContain('ยังไม่ได้บันทึก: a.json');
     button('บันทึกไฟล์')!.click();
     await vi.waitFor(() => expect(bar().textContent).toContain('ส่งไฟล์ออกแล้ว'));
     const f = share.mock.calls[0][0].files![0];
@@ -40,14 +42,16 @@ describe('download', () => {
   });
 
   it('a closed share sheet is not called saved; a failed one is said', async () => {
-    const share = vi.fn().mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'AbortError' })).mockRejectedValueOnce(new Error('denied'));
-    setup(IPHONE, { canShare: () => true, share });
+    const writeText = vi.fn(async () => {}), share = vi.fn().mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'AbortError' })).mockRejectedValueOnce(new Error('denied'));
+    setup(IPHONE, { canShare: () => true, share, clipboard: { writeText } });
     download('a.csv', 'x', 'text/csv');
     button('บันทึกไฟล์')!.click();
     await new Promise((r) => setTimeout(r));
-    expect(bar().textContent).toContain('ไฟล์พร้อมแล้ว');
+    expect(bar().textContent).toContain('ยังไม่ได้บันทึก: a.csv กด');
     button('บันทึกไฟล์')!.click();
-    await vi.waitFor(() => expect(bar().textContent).toContain('ทำไม่สำเร็จ (denied)'));
+    await vi.waitFor(() => expect(bar().textContent).toContain('(denied) อย่าเพิ่งปิดหน้านี้'));
+    button('คัดลอกข้อมูล')!.click(); // another way out
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('x'));
   });
 
   it('on an iPhone app that cannot share files, the data can be copied', async () => {

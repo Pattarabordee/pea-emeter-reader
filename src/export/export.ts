@@ -30,7 +30,7 @@ const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(
  *  bar's button does the saving, through the share sheet, which opens only on a tap. */
 export function download(filename: string, text: string, mime: string): void {
   const file = new File([text], filename, { type: mime }), ios = isIos();
-  const canShare = !!navigator.canShare?.({ files: [file] });
+  let canShare = !!navigator.canShare?.({ files: [file] });
   if (!ios) {
     const url = URL.createObjectURL(file);
     const a = document.createElement('a');
@@ -49,15 +49,19 @@ export function download(filename: string, text: string, mime: string): void {
   close.textContent = 'ปิด';
   close.onclick = () => bar.remove();
   bar.append(msg);
-  if (canShare || ios) {
+  if (ios) { // Chrome and Edge refuse to share CSV and JSON, and have downloaded the file anyway
     const b = document.createElement('button');
-    b.textContent = !canShare ? 'คัดลอกข้อมูล' : ios ? 'บันทึกไฟล์' : 'แชร์ไฟล์';
+    const label = () => { b.textContent = canShare ? 'บันทึกไฟล์' : 'คัดลอกข้อมูล'; };
+    label();
     b.onclick = async () => {
       try {
         if (canShare) await navigator.share({ files: [file] }); else await navigator.clipboard.writeText(text);
         msg.textContent = canShare ? `ส่งไฟล์ออกแล้ว: ${filename} เปิดดูว่ามีไฟล์จริงก่อนล้างข้อมูล` : `คัดลอกแล้ว วางในแอปโน้ตและตั้งชื่อว่า ${filename}`;
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') msg.textContent = `ทำไม่สำเร็จ (${(e as Error).message}) ข้อมูลยังอยู่ในแอป`; // AbortError = the user closed the sheet
+        if ((e as Error).name === 'AbortError') return; // the user closed the share sheet
+        msg.textContent = `ยังไม่ได้บันทึก ${filename} (${(e as Error).message}) อย่าเพิ่งปิดหน้านี้หรือล้างข้อมูล${canShare ? ' กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต' : ''}`;
+        canShare = false;
+        label();
       }
     };
     bar.append(b);
@@ -65,6 +69,6 @@ export function download(filename: string, text: string, mime: string): void {
   bar.append(close);
   document.body.append(bar);
   msg.textContent = !ios ? `สั่งดาวน์โหลดแล้ว: ${filename} เปิดดูในโฟลเดอร์ดาวน์โหลดว่ามีไฟล์จริงก่อนล้างข้อมูล`
-    : canShare ? `ไฟล์พร้อมแล้ว: ${filename} กด "บันทึกไฟล์" แล้วเลือก "บันทึกไปยังไฟล์"`
-      : `แอปนี้บันทึกไฟล์ ${filename} ไม่ได้ กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต`;
+    : canShare ? `ยังไม่ได้บันทึก: ${filename} กด "บันทึกไฟล์" แล้วเลือก "บันทึกไปยังไฟล์"`
+      : `ยังไม่ได้บันทึก: ${filename} แอปนี้บันทึกไฟล์ไม่ได้ กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต`;
 }
