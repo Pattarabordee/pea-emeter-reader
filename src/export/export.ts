@@ -54,6 +54,7 @@ export function download(filename: string, text: string, mime: string): void {
     const label = () => { b.textContent = canShare ? 'บันทึกไฟล์' : 'คัดลอกข้อมูล'; };
     label();
     b.onclick = async () => {
+      b.disabled = true; // a second tap would be refused while the sheet is open
       try {
         if (canShare) await navigator.share({ files: [file] }); else await navigator.clipboard.writeText(text);
         msg.textContent = canShare ? `ส่งไฟล์ออกแล้ว: ${filename} เปิดดูว่ามีไฟล์จริงก่อนล้างข้อมูล` : `คัดลอกแล้ว วางในแอปโน้ตและตั้งชื่อว่า ${filename}`;
@@ -62,7 +63,7 @@ export function download(filename: string, text: string, mime: string): void {
         msg.textContent = `ยังไม่ได้บันทึก ${filename} (${(e as Error).message}) อย่าเพิ่งปิดหน้านี้หรือล้างข้อมูล${canShare ? ' กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต' : ''}`;
         canShare = false;
         label();
-      }
+      } finally { b.disabled = false; }
     };
     bar.append(b);
   }

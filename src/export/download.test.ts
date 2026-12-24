@@ -54,6 +54,19 @@ describe('download', () => {
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('x'));
   });
 
+  it('a double tap shares once', async () => {
+    let done = () => {};
+    const share = vi.fn(() => new Promise<void>((r) => { done = r; }));
+    setup(IPHONE, { canShare: () => true, share });
+    download('a.csv', 'x', 'text/csv');
+    const b = button('บันทึกไฟล์')!;
+    b.click(); b.click();
+    expect(share).toHaveBeenCalledTimes(1);
+    done();
+    await vi.waitFor(() => expect(b.disabled).toBe(false));
+    expect(bar().textContent).toContain('ส่งไฟล์ออกแล้ว');
+  });
+
   it('on an iPhone app that cannot share files, the data can be copied', async () => {
     const writeText = vi.fn(async () => {});
     setup(IPHONE, { clipboard: { writeText } });
