@@ -23,15 +23,48 @@ export function toJson(payload: unknown): string {
   return JSON.stringify(payload, null, 2);
 }
 
-/** The only browser-touching function. */
+// iPhone apps with their own web view (Bluefy) may ignore a download link or open the file over the app.
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+/** The only browser-touching function: hands the file to the browser and says so in a bar above the tabs. On iPhone the
+ *  bar's button does the saving, through the share sheet, which opens only on a tap. */
 export function download(filename: string, text: string, mime: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: mime }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Revoke after the click has been dispatched; some browsers (Firefox) fail if revoked synchronously.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  const file = new File([text], filename, { type: mime }), ios = isIos();
+  const canShare = !!navigator.canShare?.({ files: [file] });
+  if (!ios) {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000); // a phone may start the download late
+  }
+
+  document.querySelector('.filebar')?.remove();
+  const bar = document.createElement('div'), msg = document.createElement('span'), close = document.createElement('button');
+  bar.className = 'banner filebar';
+  msg.setAttribute('role', 'status');
+  close.textContent = 'ปิด';
+  close.onclick = () => bar.remove();
+  bar.append(msg);
+  if (canShare || ios) {
+    const b = document.createElement('button');
+    b.textContent = !canShare ? 'คัดลอกข้อมูล' : ios ? 'บันทึกไฟล์' : 'แชร์ไฟล์';
+    b.onclick = async () => {
+      try {
+        if (canShare) await navigator.share({ files: [file] }); else await navigator.clipboard.writeText(text);
+        msg.textContent = canShare ? `ส่งไฟล์ออกแล้ว: ${filename} เปิดดูว่ามีไฟล์จริงก่อนล้างข้อมูล` : `คัดลอกแล้ว วางในแอปโน้ตและตั้งชื่อว่า ${filename}`;
+      } catch (e) {
+        if ((e as Error).name !== 'AbortError') msg.textContent = `ทำไม่สำเร็จ (${(e as Error).message}) ข้อมูลยังอยู่ในแอป`; // AbortError = the user closed the sheet
+      }
+    };
+    bar.append(b);
+  }
+  bar.append(close);
+  document.body.append(bar);
+  msg.textContent = !ios ? `ดาวน์โหลดแล้ว: ${filename} เปิดดูในโฟลเดอร์ดาวน์โหลดว่ามีไฟล์จริงก่อนล้างข้อมูล`
+    : canShare ? `ไฟล์พร้อมแล้ว: ${filename} กด "บันทึกไฟล์" แล้วเลือก "บันทึกไปยังไฟล์"`
+      : `แอปนี้บันทึกไฟล์ ${filename} ไม่ได้ กด "คัดลอกข้อมูล" แล้ววางในแอปโน้ต`;
 }

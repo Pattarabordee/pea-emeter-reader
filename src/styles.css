@@ -40,6 +40,10 @@ p { line-height: 1.45; }
 /* app messages: a new version, ready offline */
 .banner { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--accent); border-radius: var(--radius); padding: .5rem .8rem; margin: .85rem; }
 
+/* result of a file export, above the tab bar */
+.filebar { position: fixed; z-index: 11; left: 0; right: 0; bottom: calc(4.6rem + env(safe-area-inset-bottom)); max-width: 28.3rem; margin: 0 auto; width: calc(100% - 1.7rem); box-shadow: 0 4px 16px rgba(16,24,40,.25); }
+.filebar span { flex: 1 1 100%; overflow-wrap: anywhere; }
+
 /* controls */
 button, select, input {
   font-size: 1rem; font-family: inherit; padding: .62rem .8rem; border-radius: 10px;
